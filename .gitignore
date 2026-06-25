@@ -4,3 +4,5 @@
 .atl/
 .pi*/
 openspec/
+!examples/javascript/
+!examples/javascript/**
