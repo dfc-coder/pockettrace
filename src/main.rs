@@ -90,7 +90,7 @@ fn run() -> Result<()> {
         Some("import") => {
             let path = one_arg(&mut args, "usage: pockettrace import <snapshot.json>")?;
             let snapshot = read_snapshot(&path)?;
-            let mut db = open_db_for_import()?;
+            let mut db = open_db_for_import_at(db_path())?;
             import_snapshot(&mut db, &snapshot)?;
         }
         Some("serve") => {
@@ -264,10 +264,6 @@ fn db_path() -> &'static Path {
 fn open_db() -> Result<Connection> {
     Connection::open_with_flags(db_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context("failed to open db")
-}
-
-fn open_db_for_import() -> Result<Connection> {
-    open_db_for_import_at(db_path())
 }
 
 fn open_db_for_import_at(path: &Path) -> Result<Connection> {
@@ -470,7 +466,7 @@ fn handle_connection(mut stream: TcpStream) -> Result<()> {
                 "text/plain; charset=utf-8",
                 "unsupported media type\n".into(),
             ),
-            ("POST", "/api/snapshots") => match import_snapshot_body(&request.body) {
+            ("POST", "/api/snapshots") => match import_snapshot_body_at(&request.body, db_path()) {
                 Ok(()) => ("200 OK", "text/plain; charset=utf-8", "ok\n".into()),
                 Err(_) => (
                     "400 Bad Request",
@@ -573,10 +569,6 @@ fn content_type_allowed(request: &HttpRequest) -> bool {
         .unwrap_or(false)
 }
 
-fn import_snapshot_body(body: &[u8]) -> Result<()> {
-    import_snapshot_body_at(body, db_path())
-}
-
 fn import_snapshot_body_at(body: &[u8], path: &Path) -> Result<()> {
     let snapshot: Snapshot = serde_json::from_slice(body).context("invalid snapshot JSON")?;
     validate_snapshot(&snapshot)?;
@@ -622,22 +614,17 @@ fn render_trace_page_from_db(db: &Connection, trace_id: &str) -> Result<Option<S
     );
     render_payload_sections(&mut out, &trace.trace.payload)?;
     for span in &trace.spans {
-        if span.payload.has_any() {
+        if span.payload.input.is_some()
+            || span.payload.output.is_some()
+            || span.payload.attributes.is_some()
+            || span.payload.error.is_some()
+        {
             write!(out, "<h2>{}</h2>", html_escape(&span.name))?;
             render_payload_sections(&mut out, &span.payload)?;
         }
     }
     write!(out, "<h2>Trace</h2><pre>{}</pre>", html_escape(&tree))?;
     Ok(Some(out))
-}
-
-impl Payload {
-    fn has_any(&self) -> bool {
-        self.input.is_some()
-            || self.output.is_some()
-            || self.attributes.is_some()
-            || self.error.is_some()
-    }
 }
 
 fn render_payload_sections(out: &mut String, payload: &Payload) -> Result<()> {
