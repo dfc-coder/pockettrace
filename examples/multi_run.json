@@ -1,0 +1,74 @@
+{
+  "traces": [
+    {
+      "id": "trace_1",
+      "name": "agent.run",
+      "duration_ms": 4200,
+      "status": "failed"
+    },
+    {
+      "id": "trace_2",
+      "name": "batch.run",
+      "duration_ms": 900,
+      "status": "ok"
+    }
+  ],
+  "spans": [
+    {
+      "id": "span_1",
+      "trace_id": "trace_1",
+      "parent_span_id": null,
+      "name": "retrieve_docs",
+      "duration_ms": 120,
+      "status": "ok"
+    },
+    {
+      "id": "span_2",
+      "trace_id": "trace_1",
+      "parent_span_id": null,
+      "name": "llm.call",
+      "duration_ms": 3800,
+      "status": "ok"
+    },
+    {
+      "id": "span_3",
+      "trace_id": "trace_1",
+      "parent_span_id": null,
+      "name": "parse_response",
+      "duration_ms": 14,
+      "status": "failed"
+    },
+    {
+      "id": "span_4",
+      "trace_id": "trace_2",
+      "parent_span_id": null,
+      "name": "load_input",
+      "duration_ms": 80,
+      "status": "ok"
+    },
+    {
+      "id": "span_5",
+      "trace_id": "trace_2",
+      "parent_span_id": null,
+      "name": "agent.step",
+      "duration_ms": 700,
+      "status": "ok"
+    },
+    {
+      "id": "span_6",
+      "trace_id": "trace_2",
+      "parent_span_id": "span_5",
+      "name": "tool.call",
+      "duration_ms": 220,
+      "status": "ok"
+    },
+    {
+      "id": "span_7",
+      "trace_id": "trace_2",
+      "parent_span_id": null,
+      "name": "write_output",
+      "duration_ms": 40,
+      "status": "ok"
+    }
+  ]
+}

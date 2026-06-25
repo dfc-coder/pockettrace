@@ -1,0 +1,204 @@
+{
+    "traces": [
+      {
+        "id": "trace_agent_success",
+        "name": "agent.run",
+        "duration_ms": 4200,
+        "status": "ok"
+      },
+      {
+        "id": "trace_agent_failed_parse",
+        "name": "agent.run",
+        "duration_ms": 5114,
+        "status": "failed"
+      },
+      {
+        "id": "trace_batch_import",
+        "name": "batch.import",
+        "duration_ms": 1370,
+        "status": "ok"
+      },
+      {
+        "id": "trace_cli_empty",
+        "name": "cli.noop",
+        "duration_ms": 12,
+        "status": "ok"
+      },
+      {
+        "id": "trace_running_job",
+        "name": "job.refresh-index",
+        "duration_ms": 0,
+        "status": "running"
+      }
+    ],
+    "spans": [
+      {
+        "id": "span_agent_success_load_config",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": null,
+        "name": "load_config",
+        "duration_ms": 15,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_retrieve_docs",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": null,
+        "name": "retrieve_docs",
+        "duration_ms": 310,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_embed_query",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": "span_agent_success_retrieve_docs",
+        "name": "embed_query",
+        "duration_ms": 82,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_vector_search",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": "span_agent_success_retrieve_docs",
+        "name": "vector_search",
+        "duration_ms": 140,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_rerank",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": "span_agent_success_retrieve_docs",
+        "name": "rerank_results",
+        "duration_ms": 88,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_llm_call",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": null,
+        "name": "llm.call",
+        "duration_ms": 3710,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_success_parse_response",
+        "trace_id": "trace_agent_success",
+        "parent_span_id": null,
+        "name": "parse_response",
+        "duration_ms": 24,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_failed_validate_input",
+        "trace_id": "trace_agent_failed_parse",
+        "parent_span_id": null,
+        "name": "validate_input",
+        "duration_ms": 4,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_failed_retrieve_docs",
+        "trace_id": "trace_agent_failed_parse",
+        "parent_span_id": null,
+        "name": "retrieve_docs",
+        "duration_ms": 190,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_failed_vector_search",
+        "trace_id": "trace_agent_failed_parse",
+        "parent_span_id": "span_agent_failed_retrieve_docs",
+        "name": "vector_search",
+        "duration_ms": 170,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_failed_llm_call",
+        "trace_id": "trace_agent_failed_parse",
+        "parent_span_id": null,
+        "name": "llm.call",
+        "duration_ms": 4890,
+        "status": "ok"
+      },
+      {
+        "id": "span_agent_failed_parse_response",
+        "trace_id": "trace_agent_failed_parse",
+        "parent_span_id": null,
+        "name": "parse_response",
+        "duration_ms": 30,
+        "status": "failed"
+      },
+      {
+        "id": "span_batch_import_read_snapshot",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": null,
+        "name": "read_snapshot",
+        "duration_ms": 35,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_validate_snapshot",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": null,
+        "name": "validate_snapshot",
+        "duration_ms": 62,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_validate_trace_refs",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": "span_batch_import_validate_snapshot",
+        "name": "validate_trace_refs",
+        "duration_ms": 18,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_validate_parent_refs",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": "span_batch_import_validate_snapshot",
+        "name": "validate_parent_refs",
+        "duration_ms": 21,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_write_db",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": null,
+        "name": "write_sqlite",
+        "duration_ms": 1180,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_write_traces",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": "span_batch_import_write_db",
+        "name": "insert_traces",
+        "duration_ms": 320,
+        "status": "ok"
+      },
+      {
+        "id": "span_batch_import_write_spans",
+        "trace_id": "trace_batch_import",
+        "parent_span_id": "span_batch_import_write_db",
+        "name": "insert_spans",
+        "duration_ms": 790,
+        "status": "ok"
+      },
+      {
+        "id": "span_running_job_open_index",
+        "trace_id": "trace_running_job",
+        "parent_span_id": null,
+        "name": "open_index",
+        "duration_ms": 12,
+        "status": "ok"
+      },
+      {
+        "id": "span_running_job_scan_files",
+        "trace_id": "trace_running_job",
+        "parent_span_id": null,
+        "name": "scan_files",
+        "duration_ms": 0,
+        "status": "running"
+      }
+    ]
+  }

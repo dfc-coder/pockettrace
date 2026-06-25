@@ -6,6 +6,8 @@ use std::{
     env,
     fmt::{self, Write},
     fs::{self, File},
+    io::{Read as IoRead, Write as IoWrite},
+    net::{TcpListener, TcpStream},
     path::Path,
     process,
 };
@@ -63,6 +65,10 @@ fn run() -> Result<()> {
             let mut db = open_db_for_import()?;
             import_snapshot(&mut db, &snapshot)?;
         }
+        Some("serve") => {
+            no_more_args(&mut args, "usage: pockettrace serve")?;
+            serve()?;
+        }
         Some("list") => {
             no_more_args(&mut args, "usage: pockettrace list")?;
             let db = open_db()?;
@@ -75,8 +81,8 @@ fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("trace not found: {trace_id}"))?;
             print!("{}", render_trace(&trace_file)?);
         }
-        Some(_) => bail!("unknown command: expected `import`, `list`, or `show`"),
-        None => bail!("usage: pockettrace <import|list|show> ..."),
+        Some(_) => bail!("unknown command: expected `import`, `list`, `show`, or `serve`"),
+        None => bail!("usage: pockettrace <import|list|show|serve> ..."),
     }
     Ok(())
 }
@@ -245,6 +251,105 @@ fn import_snapshot(db: &mut Connection, snapshot: &Snapshot) -> Result<()> {
     drop(insert_span);
 
     tx.commit().context("failed to commit import")
+}
+
+fn serve() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:4319").context("failed to bind 127.0.0.1:4319")?;
+    eprintln!("pockettrace listening on http://127.0.0.1:4319");
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                if let Err(err) = handle_connection(stream) {
+                    eprintln!("request failed: {err:#}");
+                }
+            }
+            Err(err) => eprintln!("connection failed: {err}"),
+        }
+    }
+    Ok(())
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    body: Vec<u8>,
+}
+
+fn handle_connection(mut stream: TcpStream) -> Result<()> {
+    let request = read_http_request(&mut stream)?;
+    let (status, body) = match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/api/snapshots") => match import_snapshot_body(&request.body) {
+            Ok(()) => ("200 OK", "ok\n"),
+            Err(_) => ("400 Bad Request", "bad request\n"),
+        },
+        _ => ("405 Method Not Allowed", "method not allowed\n"),
+    };
+    write_response(&mut stream, status, body)
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest> {
+    let mut buf = Vec::new();
+    let header_end = loop {
+        let mut chunk = [0; 1024];
+        let read = stream.read(&mut chunk).context("failed to read request")?;
+        if read == 0 {
+            bail!("empty request");
+        }
+        buf.extend_from_slice(&chunk[..read]);
+        if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+
+    let headers = std::str::from_utf8(&buf[..header_end]).context("invalid request headers")?;
+    let mut lines = headers.lines();
+    let request_line = lines
+        .next()
+        .ok_or_else(|| anyhow!("missing request line"))?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let path = parts.next().unwrap_or_default().to_string();
+    let content_length = lines
+        .find_map(|line| line.strip_prefix("Content-Length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+
+    while buf.len() < header_end + content_length {
+        let mut chunk = [0; 1024];
+        let read = stream
+            .read(&mut chunk)
+            .context("failed to read request body")?;
+        if read == 0 {
+            bail!("short request body");
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    }
+
+    Ok(HttpRequest {
+        method,
+        path,
+        body: buf[header_end..header_end + content_length].to_vec(),
+    })
+}
+
+fn import_snapshot_body(body: &[u8]) -> Result<()> {
+    import_snapshot_body_at(body, db_path())
+}
+
+fn import_snapshot_body_at(body: &[u8], path: &Path) -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_slice(body).context("invalid snapshot JSON")?;
+    validate_snapshot(&snapshot)?;
+    let mut db = open_db_for_import_at(path)?;
+    import_snapshot(&mut db, &snapshot)
+}
+
+fn write_response(stream: &mut TcpStream, status: &str, body: &str) -> Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .context("failed to write response")
 }
 
 fn list_traces(db: &Connection) -> Result<()> {
@@ -437,6 +542,14 @@ mod tests {
         let out = render_trace(&load_trace(&db, "trace_2").unwrap().unwrap()).unwrap();
         assert!(out.contains("batch.run 900ms ok"));
         assert!(out.contains("└── tool.call 220ms ok"));
+    }
+
+    #[test]
+    fn http_body_imports_snapshot() {
+        let db_path = temp_db();
+        import_snapshot_body_at(include_bytes!("../examples/multi_run.json"), &db_path).unwrap();
+        let db = Connection::open(db_path).unwrap();
+        assert!(load_trace(&db, "trace_2").unwrap().is_some());
     }
 
     #[test]
