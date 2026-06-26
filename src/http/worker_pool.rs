@@ -1,5 +1,5 @@
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::Result;
 
@@ -11,13 +11,15 @@ pub fn run_worker_pool(listener: TcpListener, config: ServerConfig) -> Result<()
     for _ in 0..config.workers {
         let receiver = Arc::clone(&receiver);
         let db_path = config.db_path.clone();
-        std::thread::spawn(move || loop {
-            let stream = match receiver.lock().ok().and_then(|rx| rx.recv().ok()) {
-                Some(stream) => stream,
-                None => break,
-            };
-            if let Err(err) = handle_connection(stream, &db_path) {
-                eprintln!("request failed: {err:#}");
+        std::thread::spawn(move || {
+            loop {
+                let stream = match receiver.lock().ok().and_then(|rx| rx.recv().ok()) {
+                    Some(stream) => stream,
+                    None => break,
+                };
+                if let Err(err) = handle_connection(stream, &db_path) {
+                    eprintln!("request failed: {err:#}");
+                }
             }
         });
     }

@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::config::{HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_PATH_LEN};
 

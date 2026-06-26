@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 use crate::config::{
     MAX_ID_LEN, MAX_NAME_LEN, MAX_PAYLOAD_FIELD_BYTES, MAX_SPANS, MAX_STATUS_LEN, MAX_TRACES,

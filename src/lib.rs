@@ -213,8 +213,10 @@ mod tests {
                             post_snapshot(addr, &snapshot_json(id)).starts_with("HTTP/1.1 200 OK")
                         );
                     } else {
-                        assert!(post_snapshot(addr, "{bad json")
-                            .starts_with("HTTP/1.1 400 Bad Request"));
+                        assert!(
+                            post_snapshot(addr, "{bad json")
+                                .starts_with("HTTP/1.1 400 Bad Request")
+                        );
                     }
                 })
             })
@@ -261,25 +263,29 @@ mod tests {
     fn security_controls_return_controlled_responses() {
         let (addr, _) = start_test_server(2, 2);
         assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n").starts_with("HTTP/1.1 413 Payload Too Large"));
-        assert!(http_request(
-            addr,
-            &format!(
-                "GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nX-Fill: {}\r\n\r\n",
-                "a".repeat(config::MAX_HEADER_BYTES)
+        assert!(
+            http_request(
+                addr,
+                &format!(
+                    "GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nX-Fill: {}\r\n\r\n",
+                    "a".repeat(config::MAX_HEADER_BYTES)
+                )
             )
-        )
-        .starts_with("HTTP/1.1 400 Bad Request"));
+            .starts_with("HTTP/1.1 400 Bad Request")
+        );
         let unsupported = http_request(
             addr,
             "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(unsupported.starts_with("HTTP/1.1 415 Unsupported Media Type"));
         assert!(unsupported.contains("unsupported media type"));
-        assert!(http_request(
-            addr,
-            "POST /unknown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"
-        )
-        .starts_with("HTTP/1.1 405 Method Not Allowed"));
+        assert!(
+            http_request(
+                addr,
+                "POST /unknown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"
+            )
+            .starts_with("HTTP/1.1 405 Method Not Allowed")
+        );
         assert!(
             http_request(addr, "GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n")
                 .starts_with("HTTP/1.1 403 Forbidden")

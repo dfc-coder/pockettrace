@@ -1,9 +1,9 @@
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use crate::domain::{Span, SpanId, StoredTrace, Trace, TraceId};
 
-use super::{import::payload_from_row, SqliteStore};
+use super::{SqliteStore, import::payload_from_row};
 
 pub struct TraceSummary {
     pub id: String,

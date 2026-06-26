@@ -2,13 +2,12 @@ use anyhow::Result;
 use rusqlite::params;
 use serde_json::Value;
 
-use crate::domain::{validate_snapshot, Payload, Snapshot};
+use crate::domain::{Payload, Snapshot};
 
 use super::SqliteStore;
 
 impl SqliteStore {
     pub fn import_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
-        validate_snapshot(snapshot)?;
         let tx = self.db.transaction()?;
         for trace in &snapshot.traces {
             tx.execute(

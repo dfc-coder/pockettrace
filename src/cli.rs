@@ -2,7 +2,12 @@ use std::{fs, path::Path};
 
 use anyhow::{bail, Context, Result};
 
-use crate::{config::db_path, domain::Snapshot, http, render, storage::SqliteStore};
+use crate::{
+    config::db_path,
+    domain::{validate_snapshot, Snapshot},
+    http, render,
+    storage::SqliteStore,
+};
 
 pub fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -12,6 +17,7 @@ pub fn run() -> Result<()> {
                 .next()
                 .context("usage: pockettrace import <snapshot.json>")?;
             let snapshot = read_snapshot(Path::new(&path))?;
+            validate_snapshot(&snapshot)?;
             let mut store = SqliteStore::open_or_create(db_path())?;
             store.import_snapshot(&snapshot)?;
             println!(

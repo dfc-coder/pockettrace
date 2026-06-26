@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::config::{db_path, QUEUE_CAPACITY, WORKER_COUNT};
+use crate::config::{QUEUE_CAPACITY, WORKER_COUNT, db_path};
 
 use super::worker_pool::run_worker_pool;
 

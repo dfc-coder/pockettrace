@@ -6,4 +6,4 @@ mod security;
 mod server;
 mod worker_pool;
 
-pub use server::{serve, serve_listener, ServerConfig};
+pub use server::{ServerConfig, serve, serve_listener};

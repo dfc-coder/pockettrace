@@ -129,6 +129,7 @@ fn valid_content_type(request: &HttpRequest) -> bool {
 
 pub fn import_snapshot_body_at(body: &[u8], db_path: &Path) -> Result<()> {
     let snapshot: Snapshot = serde_json::from_slice(body)?;
+    validate_snapshot(&snapshot)?;
     let mut store = SqliteStore::open_or_create(db_path)?;
     store.import_snapshot(&snapshot)
 }
