@@ -138,6 +138,21 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
             "application/javascript; charset=utf-8",
             ui::APP_JS.into(),
         )),
+        ("GET", "/examples/event-loop") => Ok((
+            "200 OK",
+            "text/html; charset=utf-8",
+            include_str!("../../examples/javascript/eventLoop.html").into(),
+        )),
+        ("GET", "/examples/event-loop.js") => Ok((
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            include_str!("../../examples/javascript/eventLoop.js").into(),
+        )),
+        ("GET", "/examples/pockettrace.js") => Ok((
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            include_str!("../../examples/javascript/pockettrace.js").into(),
+        )),
         _ if request.method == "GET" && path.starts_with("/traces/") => {
             let store = SqliteStore::open(db_path)?;
             match store.load_trace(&path[8..])? {

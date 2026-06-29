@@ -521,6 +521,9 @@ mod tests {
         let app = get(addr, "/assets/app.js");
         assert!(app.contains("new EventSource('/api/events')"));
         assert!(app.contains("fetch('/api/shutdown', { method: 'POST' })"));
+        let example = get(addr, "/examples/event-loop");
+        assert!(example.contains("PocketTrace event loop"));
+        assert!(get(addr, "/examples/event-loop.js").contains("ui.click"));
         let partial = get(addr, "/partials/traces");
         assert!(partial.contains("/traces/trace_1"));
         assert!(partial.contains("trace-row status-ok"));
