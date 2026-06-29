@@ -1,32 +1,52 @@
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, mpsc};
+use std::path::PathBuf;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::Duration;
 
 use anyhow::Result;
 
-use super::{response::write_response, router::handle_connection, server::ServerConfig};
+use super::{response::write_response, router::handle_connection};
 
-pub fn run_worker_pool(listener: TcpListener, config: ServerConfig) -> Result<()> {
-    let (sender, receiver) = mpsc::sync_channel::<TcpStream>(config.queue_capacity);
+const WORKERS: usize = 8;
+const QUEUE_CAPACITY: usize = 64;
+
+pub fn run_server(
+    listener: TcpListener,
+    db_path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
+    listener.set_nonblocking(true)?;
+    let (sender, receiver) = mpsc::sync_channel::<TcpStream>(QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
-    for _ in 0..config.workers {
+
+    for _ in 0..WORKERS {
         let receiver = Arc::clone(&receiver);
-        let db_path = config.db_path.clone();
+        let db_path = db_path.clone();
+        let shutdown = Arc::clone(&shutdown);
         std::thread::spawn(move || {
-            loop {
-                let stream = match receiver.lock().ok().and_then(|rx| rx.recv().ok()) {
+            while !shutdown.load(Ordering::Relaxed) {
+                let stream = match receiver
+                    .lock()
+                    .ok()
+                    .and_then(|rx| rx.recv_timeout(Duration::from_millis(100)).ok())
+                {
                     Some(stream) => stream,
-                    None => break,
+                    None => continue,
                 };
-                if let Err(err) = handle_connection(stream, &db_path) {
+                if let Err(err) = handle_connection(stream, &db_path, &shutdown) {
                     eprintln!("request failed: {err:#}");
                 }
             }
         });
     }
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => match sender.try_send(stream) {
+    while !shutdown.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => match sender.try_send(stream) {
                 Ok(()) => {}
                 Err(mpsc::TrySendError::Full(mut stream)) => {
                     let _ = write_response(
@@ -39,6 +59,9 @@ pub fn run_worker_pool(listener: TcpListener, config: ServerConfig) -> Result<()
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => break,
             },
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Err(err) => eprintln!("accept failed: {err:#}"),
         }
     }

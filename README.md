@@ -11,7 +11,7 @@ certified OWASP-compliant product.
 
 ## What it is
 
-- Local Rust CLI and HTTP server.
+- Local Rust HTTP server with a small reactive UI.
 - SQLite/WAL-backed trace snapshot storage.
 - Minimal HTML trace viewer.
 - Generic trace/span payload inspection with `input`, `output`, `attributes`, and `error`.
@@ -25,16 +25,22 @@ certified OWASP-compliant product.
 - No LangSmith/Langfuse parity claim.
 - Not intended for public internet exposure.
 
-## Commands
+## Running
 
 ```bash
-pockettrace import examples/traces.json
-pockettrace list
-pockettrace show trace_bash_rename
+pockettrace
+# or
 pockettrace serve
 ```
 
-The server binds to `127.0.0.1:4319` by default.
+The server binds to `127.0.0.1:4319` by default. Stop it from the UI with the
+`Stop server` button, or with:
+
+```bash
+curl -i -X POST http://127.0.0.1:4319/api/shutdown \
+  -H 'Host: 127.0.0.1:4319' \
+  -H 'Content-Length: 0'
+```
 
 ```bash
 curl -i -X POST http://127.0.0.1:4319/api/snapshots \
@@ -124,9 +130,14 @@ Current limits are intentionally small and local-first:
 
 Routes:
 
-- `GET /` — list traces as HTML.
-- `GET /traces/<trace_id>` — render one trace as HTML.
+- `GET /` — list traces as paginated HTML (`?page=N`, 50 traces per page).
+- `GET /traces/<trace_id>` — render one full trace as HTML.
+- `GET /partials/traces` — render the reactive paginated trace-list fragment.
+- `GET /assets/app.css` — serve the local UI stylesheet.
+- `GET /assets/app.js` — serve the local UI script.
+- `GET /api/events` — stream local SSE trace-update events.
 - `POST /api/snapshots` — ingest one snapshot JSON document.
+- `POST /api/shutdown` — stop the local server.
 
 `POST /api/snapshots` accepts only:
 
@@ -148,8 +159,9 @@ PocketTrace is local-first. The default server listens only on loopback:
 The HTTP boundary enforces:
 
 - Host allowlist: `localhost:4319`, `127.0.0.1:4319`.
-- Origin allowlist when `Origin` is present: `http://localhost:4319`, `http://127.0.0.1:4319`.
-- Missing `Origin` is allowed for CLI, curl, and Node clients.
+- Origin allowlist when `Origin` is present: `http://localhost:4319`,
+  `http://127.0.0.1:4319`.
+- Missing `Origin` is allowed for curl and local instrumentation clients.
 - Request/header/body/path limits.
 - Strict request-line/header/Content-Length parsing.
 - Bounded worker pool with fail-closed `503 Service Unavailable` on saturation.
@@ -160,11 +172,13 @@ HTML responses include:
 - `Content-Type: text/html; charset=utf-8`
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
-- `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'`
+- `Content-Security-Policy: default-src 'none'; script-src 'self';
+  connect-src 'self'; style-src 'self'; frame-ancestors 'none'`
 
 Trace ids, names, statuses, span names, payload JSON, and errors are escaped
-before rendering. There are no external scripts, inline JavaScript, or remote
-assets.
+before rendering. The reactive UI uses only local `/assets/app.css` and
+`/assets/app.js` assets; there are no external scripts, inline JavaScript,
+inline styles, or remote assets.
 
 ## Persistence
 
@@ -176,17 +190,21 @@ SQLite is configured with:
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
+CREATE INDEX IF NOT EXISTS spans_trace_id_idx ON spans(trace_id);
 ```
 
 Snapshot imports are atomic: either the whole snapshot commits, or none of it
-does. `list` and `show` open an existing DB and do not initialize storage.
-`import` and HTTP ingest create/init the DB if needed.
+does. HTTP ingest creates/initializes the DB if needed; read routes open the
+existing DB and do not initialize storage. Trace lists are paginated in SQL;
+trace detail pages intentionally load the full trace and its spans for debugging.
+PocketTrace does not cache query results; local SQLite reads stay direct so
+snapshot imports do not need cache invalidation.
 
 ## Dependencies
 
 Runtime dependencies are intentionally small:
 
-- `anyhow` for CLI/application errors.
+- `anyhow` for application errors.
 - `serde` and `serde_json` for JSON.
 - `rusqlite` with bundled SQLite for local persistence.
 
@@ -224,11 +242,11 @@ clients, not a published npm SDK contract yet.
 
 - Local-only HTTP server.
 - No auth or multi-user isolation.
-- No lifecycle/events API.
+- No public lifecycle/events API beyond the local UI SSE stream.
 - No OpenTelemetry bridge.
 - No filtering/search UI.
-- CLI file import reads the input file before JSON parsing; use the HTTP body
-  limit for hostile/untrusted producers.
+- No query-result cache; repeated reads hit local SQLite directly.
+- Snapshot ingest is HTTP-only; use the HTTP body limit for hostile/untrusted producers.
 
 ## Roadmap
 

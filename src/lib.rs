@@ -1,17 +1,16 @@
-pub mod cli;
 pub mod config;
 pub mod domain;
 pub mod http;
-pub mod render;
 pub mod storage;
 
 #[cfg(test)]
 mod tests {
-    use super::{config, domain::*, http, render, storage::SqliteStore};
+    use super::{config, domain::*, http, storage::SqliteStore};
     use anyhow::Result;
     use std::io::{Read, Write};
     use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
     use std::path::PathBuf;
+    use std::sync::{Arc, atomic::AtomicBool};
 
     fn temp_db() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -26,17 +25,26 @@ mod tests {
         dir.join("pockettrace.db")
     }
 
-    fn start_test_server(workers: usize, queue_capacity: usize) -> (SocketAddr, PathBuf) {
+    fn start_test_server() -> (SocketAddr, PathBuf) {
         let db_path = temp_db();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let config = http::ServerConfig {
-            db_path: db_path.clone(),
-            workers,
-            queue_capacity,
-        };
-        std::thread::spawn(move || http::serve_listener(listener, config).unwrap());
+        std::thread::spawn({
+            let db_path = db_path.clone();
+            move || {
+                http::serve_listener(listener, db_path, Arc::new(AtomicBool::new(false))).unwrap()
+            }
+        });
         (addr, db_path)
+    }
+
+    fn count_rows(db_path: &std::path::Path, table: &str) -> Result<u64> {
+        let db = rusqlite::Connection::open(db_path)?;
+        Ok(
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?,
+        )
     }
 
     fn http_request(addr: SocketAddr, request: &str) -> String {
@@ -77,43 +85,44 @@ mod tests {
             trace: snapshot
                 .traces
                 .iter()
-                .find(|trace| trace.id.0 == trace_id)
+                .find(|trace| trace.id == trace_id)
                 .unwrap()
                 .clone(),
             spans: snapshot
                 .spans
                 .iter()
-                .filter(|span| span.trace_id.0 == trace_id)
+                .filter(|span| span.trace_id == trace_id)
                 .cloned()
                 .collect(),
         }
     }
 
     #[test]
-    fn renders_example_trace_as_tree() -> Result<()> {
+    fn ui_renders_example_trace_tree() -> Result<()> {
         let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/multi_run.json"))?;
         validate_snapshot(&snapshot)?;
-        let out = render::render_trace(&trace_for_render(&snapshot, "trace_1"))?;
-        assert!(out.contains("agent.run 4200ms failed"));
-        assert!(out.contains("├── retrieve_docs 120ms ok"));
-        assert!(out.contains("├── llm.call 3800ms ok"));
-        assert!(out.contains("└── parse_response 14ms failed"));
+        let page = http::ui::render_trace_page(&trace_for_render(&snapshot, "trace_1"))?;
+        assert!(page.contains("agent.run 4200ms failed"));
+        assert!(page.contains("├── retrieve_docs 120ms ok"));
+        assert!(page.contains("├── llm.call 3800ms ok"));
+        assert!(page.contains("└── parse_response 14ms failed"));
         Ok(())
     }
 
     #[test]
-    fn import_list_show_roundtrip() -> Result<()> {
+    fn storage_and_ui_roundtrip() -> Result<()> {
         let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/multi_run.json"))?;
         let mut store = SqliteStore::open_or_create(&temp_db())?;
         store.import_snapshot(&snapshot)?;
-        let listed = store.list_traces()?;
+        let listed = store.list_traces(50, 0)?;
         assert_eq!(
             listed.iter().map(|t| &t.id).collect::<Vec<_>>(),
             vec!["trace_1", "trace_2"]
         );
-        let out = render::render_trace(&store.load_trace("trace_2")?.unwrap())?;
-        assert!(out.contains("batch.run 900ms ok"));
-        assert!(out.contains("└── tool.call 220ms ok"));
+        assert_eq!(store.list_traces(1, 1)?[0].id, "trace_2");
+        let page = http::ui::render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
+        assert!(page.contains("batch.run 900ms ok"));
+        assert!(page.contains("└── tool.call 220ms ok"));
         Ok(())
     }
 
@@ -134,7 +143,7 @@ mod tests {
         let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/traces.json"))?;
         let mut store = SqliteStore::open_or_create(&temp_db())?;
         store.import_snapshot(&snapshot)?;
-        let trace = render::render_trace_page(&store.load_trace("trace_bash_rename")?.unwrap())?;
+        let trace = http::ui::render_trace_page(&store.load_trace("trace_bash_rename")?.unwrap())?;
         assert!(trace.contains("<h2>Input</h2>"));
         assert!(trace.contains("notes-draft.md"));
         assert!(trace.contains("<h2>Output</h2>"));
@@ -145,7 +154,7 @@ mod tests {
     fn ui_escapes_payload_html() -> Result<()> {
         let snapshot = Snapshot {
             traces: vec![Trace {
-                id: TraceId("trace_script".into()),
+                id: "trace_script".into(),
                 name: "<b>bad</b>".into(),
                 duration_ms: 1,
                 status: "ok".into(),
@@ -158,7 +167,7 @@ mod tests {
         };
         let mut store = SqliteStore::open_or_create(&temp_db())?;
         store.import_snapshot(&snapshot)?;
-        let page = render::render_trace_page(&store.load_trace("trace_script")?.unwrap())?;
+        let page = http::ui::render_trace_page(&store.load_trace("trace_script")?.unwrap())?;
         assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!page.contains("<script>alert(1)</script>"));
         assert!(page.contains("&lt;b&gt;bad&lt;/b&gt;"));
@@ -170,10 +179,21 @@ mod tests {
         let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/multi_run.json"))?;
         let mut store = SqliteStore::open_or_create(&temp_db())?;
         store.import_snapshot(&snapshot)?;
-        let index = render::render_index_page(&store.list_traces()?);
+        let index = http::ui::render_index_page(&store.list_traces(50, 0)?, 1, false);
+        assert!(index.contains("Captured traces"));
+        assert!(index.contains("2 traces"));
+        assert!(index.contains("trace-row status-failed"));
+        assert!(index.contains("Snapshot contract"));
         assert!(index.contains("/traces/trace_1"));
         assert!(index.contains("agent.run"));
-        let trace = render::render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
+        let empty = http::ui::render_trace_list(&[], 1, false);
+        assert!(empty.contains("No traces captured."));
+        assert!(empty.contains("/api/snapshots"));
+        let paged = http::ui::render_trace_list(&store.list_traces(1, 0)?, 1, true);
+        assert!(paged.contains("/?page=2"));
+        let trace = http::ui::render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
+        assert!(trace.contains("report-metrics"));
+        assert!(trace.contains("status-pill status-ok\">ok</span>"));
         assert!(trace.contains("batch.run 900ms ok"));
         assert!(trace.contains("tool.call 220ms ok"));
         Ok(())
@@ -181,7 +201,7 @@ mod tests {
 
     #[test]
     fn server_handles_concurrent_posts_and_gets() -> Result<()> {
-        let (addr, db_path) = start_test_server(4, 32);
+        let (addr, db_path) = start_test_server();
         assert!(post_snapshot(addr, &snapshot_json(1000)).starts_with("HTTP/1.1 200 OK"));
         let handles = (0..20)
             .map(|id| {
@@ -195,16 +215,23 @@ mod tests {
             handle.join().unwrap();
         }
         assert!(get(addr, "/traces/trace_1").starts_with("HTTP/1.1 200 OK"));
-        let store = SqliteStore::open(&db_path)?;
-        assert_eq!(store.count_traces()?, 21);
-        assert_eq!(store.count_spans()?, 42);
-        assert_eq!(store.count_cross_trace_parents()?, 0);
+        assert_eq!(count_rows(&db_path, "traces")?, 21);
+        assert_eq!(count_rows(&db_path, "spans")?, 42);
+        let db = rusqlite::Connection::open(&db_path)?;
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM spans child JOIN spans parent ON child.parent_span_id = parent.id WHERE child.trace_id != parent.trace_id",
+                [],
+                |row| row.get::<_, u64>(0),
+            )?,
+            0
+        );
         Ok(())
     }
 
     #[test]
     fn server_keeps_valid_posts_when_invalid_posts_arrive() -> Result<()> {
-        let (addr, db_path) = start_test_server(4, 32);
+        let (addr, db_path) = start_test_server();
         let handles = (0..10)
             .map(|id| {
                 std::thread::spawn(move || {
@@ -224,7 +251,7 @@ mod tests {
         for handle in handles {
             handle.join().unwrap();
         }
-        assert_eq!(SqliteStore::open(&db_path)?.count_traces()?, 5);
+        assert_eq!(count_rows(&db_path, "traces")?, 5);
         Ok(())
     }
 
@@ -232,21 +259,28 @@ mod tests {
     fn sqlite_config_and_atomic_failure_hold() -> Result<()> {
         let db_path = temp_db();
         let mut store = SqliteStore::open_or_create(&db_path)?;
-        assert_eq!(store.journal_mode()?, "wal");
-        assert_eq!(store.busy_timeout()?, 5000);
+        let db = rusqlite::Connection::open(&db_path)?;
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?,
+            "wal"
+        );
+        assert_eq!(
+            db.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))?,
+            5000
+        );
         let good: Snapshot = serde_json::from_str(&snapshot_json(1))?;
         store.import_snapshot(&good)?;
         let bad = Snapshot {
             traces: vec![Trace {
-                id: TraceId("trace_2".into()),
+                id: "trace_2".into(),
                 name: "two".into(),
                 duration_ms: 1,
                 status: "ok".into(),
                 payload: Payload::default(),
             }],
             spans: vec![Span {
-                id: SpanId("span_1_root".into()),
-                trace_id: TraceId("trace_2".into()),
+                id: "span_1_root".into(),
+                trace_id: "trace_2".into(),
                 parent_span_id: None,
                 name: "collides".into(),
                 duration_ms: 1,
@@ -255,13 +289,13 @@ mod tests {
             }],
         };
         assert!(store.import_snapshot(&bad).is_err());
-        assert_eq!(store.count_traces()?, 1);
+        assert_eq!(count_rows(&db_path, "traces")?, 1);
         Ok(())
     }
 
     #[test]
     fn security_controls_return_controlled_responses() {
-        let (addr, _) = start_test_server(2, 2);
+        let (addr, _) = start_test_server();
         assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n").starts_with("HTTP/1.1 413 Payload Too Large"));
         assert!(
             http_request(
@@ -300,25 +334,64 @@ mod tests {
 
     #[test]
     fn http_parser_rejects_ambiguous_or_malformed_requests() {
-        let (addr, _) = start_test_server(2, 4);
-        for request in [
-            "GET /\r\nHost: 127.0.0.1:4319\r\n\r\n",
-            "GET / HTTP/1.0\r\nHost: 127.0.0.1:4319\r\n\r\n",
-            "GET / HTTP/1.1 extra\r\nHost: 127.0.0.1:4319\r\n\r\n",
-            "GET / HTTP/1.1\r\nBadHeader\r\n\r\n",
-            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\n\r\n{}",
-            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: nope\r\n\r\n{}",
-            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}",
-            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}",
-            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{}",
-        ] {
-            assert!(http_request(addr, request).starts_with("HTTP/1.1 400 Bad Request"));
-        }
+        let (addr, _) = start_test_server();
         let oversized_path = format!(
             "GET /{} HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n",
             "x".repeat(config::MAX_PATH_LEN)
         );
-        assert!(http_request(addr, &oversized_path).starts_with("HTTP/1.1 400 Bad Request"));
+        let cases = [
+            ("missing version", "GET /\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+            ("unsupported version", "GET / HTTP/1.0\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+            ("extra request parts", "GET / HTTP/1.1 extra\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+            ("invalid method", "get / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+            ("malformed header", "GET / HTTP/1.1\r\nBadHeader\r\n\r\n".to_string()),
+            ("empty header name", "GET / HTTP/1.1\r\n: bad\r\n\r\n".to_string()),
+            ("missing content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\n\r\n{}".to_string()),
+            ("invalid content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: nope\r\n\r\n{}".to_string()),
+            ("duplicate content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}".to_string()),
+            ("transfer encoding", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}".to_string()),
+            ("incomplete body", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{}".to_string()),
+            ("oversized path", oversized_path),
+        ];
+        for (label, request) in cases {
+            assert!(
+                http_request(addr, &request).starts_with("HTTP/1.1 400 Bad Request"),
+                "{label} should be 400"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_connections_before_complete_headers_get_no_response() {
+        let (addr, _) = start_test_server();
+        for bytes in [
+            b"".as_slice(),
+            b"GET /".as_slice(),
+            b"GET / HTTP/1.1\r\n".as_slice(),
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1".as_slice(),
+        ] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(bytes).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(
+                response.is_empty(),
+                "closed connection got response: {response:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_disconnect_during_response_is_ignored() {
+        let (addr, _) = start_test_server();
+        assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"GET /traces/trace_1 HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .unwrap();
+        drop(stream);
+        assert!(get(addr, "/").starts_with("HTTP/1.1 200 OK"));
     }
 
     #[test]
@@ -342,7 +415,7 @@ mod tests {
         let too_many_traces = Snapshot {
             traces: (0..=config::MAX_TRACES)
                 .map(|id| Trace {
-                    id: TraceId(format!("trace_{id}")),
+                    id: format!("trace_{id}"),
                     name: "a".into(),
                     duration_ms: 1,
                     status: "ok".into(),
@@ -355,7 +428,7 @@ mod tests {
 
         let too_many_spans = Snapshot {
             traces: vec![Trace {
-                id: TraceId("trace".into()),
+                id: "trace".into(),
                 name: "a".into(),
                 duration_ms: 1,
                 status: "ok".into(),
@@ -363,8 +436,8 @@ mod tests {
             }],
             spans: (0..=config::MAX_SPANS)
                 .map(|id| Span {
-                    id: SpanId(format!("span_{id}")),
-                    trace_id: TraceId("trace".into()),
+                    id: format!("span_{id}"),
+                    trace_id: "trace".into(),
                     parent_span_id: None,
                     name: "a".into(),
                     duration_ms: 1,
@@ -377,7 +450,7 @@ mod tests {
 
         let oversized_payload = Snapshot {
             traces: vec![Trace {
-                id: TraceId("trace".into()),
+                id: "trace".into(),
                 name: "a".into(),
                 duration_ms: 1,
                 status: "ok".into(),
@@ -395,7 +468,7 @@ mod tests {
 
     #[test]
     fn invalid_snapshot_http_errors_are_generic() {
-        let (addr, _) = start_test_server(2, 4);
+        let (addr, _) = start_test_server();
         let response = post_snapshot(
             addr,
             r#"{"traces":[],"spans":[{"id":"span","trace_id":"missing","parent_span_id":null,"name":"a","duration_ms":1,"status":"ok"}]}"#,
@@ -420,18 +493,95 @@ mod tests {
 
     #[test]
     fn html_responses_include_security_headers() {
-        let (addr, _) = start_test_server(2, 4);
+        let (addr, _) = start_test_server();
         assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
         let response = get(addr, "/traces/trace_1");
         assert!(response.contains("X-Content-Type-Options: nosniff"));
         assert!(response.contains("Referrer-Policy: no-referrer"));
-        assert!(response.contains("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"));
+        assert!(response.contains("Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'"));
         assert!(response.contains("Content-Type: text/html; charset=utf-8"));
     }
 
     #[test]
+    fn index_page_has_local_reactive_asset_and_partial() {
+        let (addr, _) = start_test_server();
+        assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
+        let index = get(addr, "/");
+        assert!(index.contains("<link rel=\"stylesheet\" href=\"/assets/app.css\">"));
+        assert!(index.contains("Local trace autopsy"));
+        assert!(index.contains("Local runs. Raw payloads. Failure evidence."));
+        assert!(index.contains("<button id=\"shutdown\" type=\"button\">Stop server</button>"));
+        assert!(index.contains("<section id=\"traces\" class=\"run-console\">"));
+        assert!(index.contains("<script src=\"/assets/app.js\" defer></script>"));
+        let css = get(addr, "/assets/app.css");
+        assert!(css.contains("Content-Type: text/css; charset=utf-8"));
+        assert!(css.contains("--display: Impact"));
+        assert!(css.contains("--shadow: 7px 7px 0 var(--line)"));
+        assert!(css.contains(".trace-row.status-failed"));
+        let app = get(addr, "/assets/app.js");
+        assert!(app.contains("new EventSource('/api/events')"));
+        assert!(app.contains("fetch('/api/shutdown', { method: 'POST' })"));
+        let partial = get(addr, "/partials/traces");
+        assert!(partial.contains("/traces/trace_1"));
+        assert!(partial.contains("trace-row status-ok"));
+    }
+
+    #[test]
+    fn shutdown_endpoint_stops_server() {
+        let (addr, _) = start_test_server();
+        let response = http_request(
+            addr,
+            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(TcpStream::connect(addr).is_err());
+    }
+
+    #[test]
+    fn snapshot_import_notifies_sse_clients() {
+        let (addr, _) = start_test_server();
+        let mut events = TcpStream::connect(addr).unwrap();
+        events
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        events
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .unwrap();
+        assert!(read_until(&mut events, "text/event-stream").contains("HTTP/1.1 200 OK"));
+
+        assert!(post_snapshot(addr, &snapshot_json(77)).starts_with("HTTP/1.1 200 OK"));
+        let event = read_until(&mut events, "data: updated");
+        assert!(
+            event.contains("event: traces"),
+            "missing traces event: {event:?}"
+        );
+    }
+
+    fn read_until(stream: &mut TcpStream, needle: &str) -> String {
+        let mut out = String::new();
+        let mut buf = [0; 512];
+        while !out.contains(needle) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(read) => out.push_str(&String::from_utf8_lossy(&buf[..read])),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(err) => panic!("read failed: {err}"),
+            }
+        }
+        out
+    }
+
+    #[test]
     fn slow_request_does_not_block_all_workers() {
-        let (addr, _) = start_test_server(2, 4);
+        let (addr, _) = start_test_server();
         assert!(post_snapshot(addr, &snapshot_json(1000)).starts_with("HTTP/1.1 200 OK"));
         let mut slow = TcpStream::connect(addr).unwrap();
         slow.write_all(b"POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 2\r\n").unwrap();
@@ -440,17 +590,18 @@ mod tests {
 
     #[test]
     fn import_is_atomic() -> Result<()> {
+        let db_path = temp_db();
         let existing = Snapshot {
             traces: vec![Trace {
-                id: TraceId("trace_1".into()),
+                id: "trace_1".into(),
                 name: "one".into(),
                 duration_ms: 1,
                 status: "ok".into(),
                 payload: Payload::default(),
             }],
             spans: vec![Span {
-                id: SpanId("span_1".into()),
-                trace_id: TraceId("trace_1".into()),
+                id: "span_1".into(),
+                trace_id: "trace_1".into(),
                 parent_span_id: None,
                 name: "root".into(),
                 duration_ms: 1,
@@ -461,14 +612,14 @@ mod tests {
         let colliding_import = Snapshot {
             traces: vec![
                 Trace {
-                    id: TraceId("trace_2".into()),
+                    id: "trace_2".into(),
                     name: "two".into(),
                     duration_ms: 1,
                     status: "ok".into(),
                     payload: Payload::default(),
                 },
                 Trace {
-                    id: TraceId("trace_3".into()),
+                    id: "trace_3".into(),
                     name: "three".into(),
                     duration_ms: 1,
                     status: "ok".into(),
@@ -476,8 +627,8 @@ mod tests {
                 },
             ],
             spans: vec![Span {
-                id: SpanId("span_1".into()),
-                trace_id: TraceId("trace_2".into()),
+                id: "span_1".into(),
+                trace_id: "trace_2".into(),
                 parent_span_id: None,
                 name: "collides".into(),
                 duration_ms: 1,
@@ -485,10 +636,10 @@ mod tests {
                 payload: Payload::default(),
             }],
         };
-        let mut store = SqliteStore::open_or_create(&temp_db())?;
+        let mut store = SqliteStore::open_or_create(&db_path)?;
         store.import_snapshot(&existing)?;
         assert!(store.import_snapshot(&colliding_import).is_err());
-        assert_eq!(store.count_traces()?, 1);
+        assert_eq!(count_rows(&db_path, "traces")?, 1);
         Ok(())
     }
 
@@ -497,14 +648,14 @@ mod tests {
         let snapshot = Snapshot {
             traces: vec![
                 Trace {
-                    id: TraceId("trace_1".into()),
+                    id: "trace_1".into(),
                     name: "one".into(),
                     duration_ms: 1,
                     status: "ok".into(),
                     payload: Payload::default(),
                 },
                 Trace {
-                    id: TraceId("trace_2".into()),
+                    id: "trace_2".into(),
                     name: "two".into(),
                     duration_ms: 1,
                     status: "ok".into(),
@@ -513,8 +664,8 @@ mod tests {
             ],
             spans: vec![
                 Span {
-                    id: SpanId("span_1".into()),
-                    trace_id: TraceId("trace_1".into()),
+                    id: "span_1".into(),
+                    trace_id: "trace_1".into(),
                     parent_span_id: None,
                     name: "root".into(),
                     duration_ms: 1,
@@ -522,9 +673,9 @@ mod tests {
                     payload: Payload::default(),
                 },
                 Span {
-                    id: SpanId("span_2".into()),
-                    trace_id: TraceId("trace_2".into()),
-                    parent_span_id: Some(SpanId("span_1".into())),
+                    id: "span_2".into(),
+                    trace_id: "trace_2".into(),
+                    parent_span_id: Some("span_1".into()),
                     name: "bad".into(),
                     duration_ms: 1,
                     status: "ok".into(),

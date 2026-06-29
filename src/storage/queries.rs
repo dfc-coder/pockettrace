@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 
-use crate::domain::{Span, SpanId, StoredTrace, Trace, TraceId};
+use crate::domain::{Span, StoredTrace, Trace};
 
 use super::{SqliteStore, import::payload_from_row};
 
@@ -13,12 +13,12 @@ pub struct TraceSummary {
 }
 
 impl SqliteStore {
-    pub fn list_traces(&self) -> Result<Vec<TraceSummary>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id, name, duration_ms, status FROM traces ORDER BY id")?;
+    pub fn list_traces(&self, limit: usize, offset: usize) -> Result<Vec<TraceSummary>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, name, duration_ms, status FROM traces ORDER BY id LIMIT ?1 OFFSET ?2",
+        )?;
         Ok(stmt
-            .query_map([], |row| {
+            .query_map(params![limit, offset], |row| {
                 Ok(TraceSummary {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -37,7 +37,7 @@ impl SqliteStore {
                 [trace_id],
                 |row| {
                     Ok(Trace {
-                        id: TraceId(row.get(0)?),
+                        id: row.get(0)?,
                         name: row.get(1)?,
                         duration_ms: row.get(2)?,
                         status: row.get(3)?,
@@ -55,9 +55,9 @@ impl SqliteStore {
         let spans = stmt
             .query_map(params![trace_id], |row| {
                 Ok(Span {
-                    id: SpanId(row.get(0)?),
-                    trace_id: TraceId(row.get(1)?),
-                    parent_span_id: row.get::<_, Option<String>>(2)?.map(SpanId),
+                    id: row.get(0)?,
+                    trace_id: row.get(1)?,
+                    parent_span_id: row.get(2)?,
                     name: row.get(3)?,
                     duration_ms: row.get(4)?,
                     status: row.get(5)?,
@@ -66,25 +66,5 @@ impl SqliteStore {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Some(StoredTrace { trace, spans }))
-    }
-
-    pub fn count_traces(&self) -> Result<u64> {
-        Ok(self
-            .db
-            .query_row("SELECT COUNT(*) FROM traces", [], |row| row.get(0))?)
-    }
-
-    pub fn count_spans(&self) -> Result<u64> {
-        Ok(self
-            .db
-            .query_row("SELECT COUNT(*) FROM spans", [], |row| row.get(0))?)
-    }
-
-    pub fn count_cross_trace_parents(&self) -> Result<u64> {
-        Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM spans child JOIN spans parent ON child.parent_span_id = parent.id WHERE child.trace_id != parent.trace_id",
-            [],
-            |row| row.get(0),
-        )?)
     }
 }

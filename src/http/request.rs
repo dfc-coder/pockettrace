@@ -1,7 +1,5 @@
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::TcpStream;
-
-use anyhow::{Context, Result, bail};
 
 use crate::config::{HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_PATH_LEN};
 
@@ -12,15 +10,18 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
 }
 
+#[derive(Debug)]
 pub enum RequestError {
-    BadRequest,
+    Bad(&'static str),
+    Closed,
     PayloadTooLarge,
 }
 
 impl std::fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BadRequest => formatter.write_str("bad request"),
+            Self::Bad(reason) => formatter.write_str(reason),
+            Self::Closed => formatter.write_str("connection closed"),
             Self::PayloadTooLarge => formatter.write_str("payload too large"),
         }
     }
@@ -35,62 +36,78 @@ impl HttpRequest {
     }
 }
 
-pub fn read_request(stream: &mut TcpStream) -> std::result::Result<HttpRequest, RequestError> {
-    read_request_inner(stream).map_err(|err| match err.downcast_ref::<RequestErrorMarker>() {
-        Some(RequestErrorMarker::PayloadTooLarge) => RequestError::PayloadTooLarge,
-        _ => RequestError::BadRequest,
-    })
-}
-
-fn read_request_inner(stream: &mut TcpStream) -> Result<HttpRequest> {
+pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError> {
     stream.set_read_timeout(Some(HTTP_TIMEOUT))?;
     stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
 
     let mut reader = BufReader::new(stream);
     let mut first = String::new();
-    reader.read_line(&mut first)?;
-    if first.len() > MAX_HEADER_BYTES {
-        bail!(RequestErrorMarker::BadRequest);
+    match reader.read_line(&mut first) {
+        Ok(0) => return Err(RequestError::Closed),
+        Ok(_) => {}
+        Err(err) if is_interrupted_client_read(&err) => return Err(RequestError::Closed),
+        Err(_) => return Err(RequestError::Bad("header read interrupted")),
     }
+    if first.len() > MAX_HEADER_BYTES {
+        return Err(RequestError::Bad("request line too large"));
+    }
+    if !first.ends_with('\n') {
+        return Err(RequestError::Closed);
+    }
+
     let mut parts = first.split_whitespace();
     let method = parts
         .next()
-        .context(RequestErrorMarker::BadRequest)?
+        .ok_or(RequestError::Bad("missing method"))?
         .to_string();
     let path = parts
         .next()
-        .context(RequestErrorMarker::BadRequest)?
+        .ok_or(RequestError::Bad("missing path"))?
         .to_string();
-    let version = parts.next().context(RequestErrorMarker::BadRequest)?;
-    if parts.next().is_some()
-        || version != "HTTP/1.1"
-        || path.len() > MAX_PATH_LEN
-        || !method.bytes().all(|byte| byte.is_ascii_uppercase())
-    {
-        bail!(RequestErrorMarker::BadRequest);
+    let version = parts
+        .next()
+        .ok_or(RequestError::Bad("missing http version"))?;
+    if parts.next().is_some() {
+        return Err(RequestError::Bad("extra request-line parts"));
+    }
+    if version != "HTTP/1.1" {
+        return Err(RequestError::Bad("unsupported http version"));
+    }
+    if path.len() > MAX_PATH_LEN {
+        return Err(RequestError::Bad("path too long"));
+    }
+    if !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(RequestError::Bad("invalid method"));
     }
 
     let mut header_bytes = first.len();
     let mut headers = Vec::new();
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = match reader.read_line(&mut line) {
+            Ok(read) => read,
+            Err(err) if is_interrupted_client_read(&err) => return Err(RequestError::Closed),
+            Err(_) => return Err(RequestError::Bad("header read interrupted")),
+        };
         if read == 0 {
-            bail!(RequestErrorMarker::BadRequest);
+            return Err(RequestError::Closed);
         }
         header_bytes += read;
         if header_bytes > MAX_HEADER_BYTES {
-            bail!(RequestErrorMarker::BadRequest);
+            return Err(RequestError::Bad("headers too large"));
+        }
+        if !line.ends_with('\n') {
+            return Err(RequestError::Closed);
         }
         if line == "\r\n" || line == "\n" {
             break;
         }
         let Some((name, value)) = line.split_once(':') else {
-            bail!(RequestErrorMarker::BadRequest);
+            return Err(RequestError::Bad("malformed header"));
         };
         let name = name.trim();
         if name.is_empty() {
-            bail!(RequestErrorMarker::BadRequest);
+            return Err(RequestError::Bad("empty header name"));
         }
         headers.push((name.to_string(), value.trim().to_string()));
     }
@@ -99,27 +116,37 @@ fn read_request_inner(stream: &mut TcpStream) -> Result<HttpRequest> {
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
     {
-        bail!(RequestErrorMarker::BadRequest);
+        return Err(RequestError::Bad("transfer-encoding unsupported"));
     }
 
     let content_lengths = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map(|(_, value)| value.parse::<usize>())
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .map(|(_, value)| {
+            value
+                .parse::<usize>()
+                .map_err(|_| RequestError::Bad("invalid content-length"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if content_lengths.len() > 1 {
-        bail!(RequestErrorMarker::BadRequest);
+        return Err(RequestError::Bad("duplicate content-length"));
     }
     if method == "POST" && content_lengths.is_empty() {
-        bail!(RequestErrorMarker::BadRequest);
+        return Err(RequestError::Bad("missing content-length"));
     }
     let content_length = content_lengths.first().copied().unwrap_or(0);
     if content_length > MAX_BODY_BYTES {
-        bail!(RequestErrorMarker::PayloadTooLarge);
+        return Err(RequestError::PayloadTooLarge);
     }
     let mut body = vec![0; content_length];
     if content_length > 0 {
-        reader.read_exact(&mut body)?;
+        reader.read_exact(&mut body).map_err(|err| {
+            if is_interrupted_client_read(&err) {
+                RequestError::Closed
+            } else {
+                RequestError::Bad("incomplete body")
+            }
+        })?;
     }
     Ok(HttpRequest {
         method,
@@ -129,19 +156,23 @@ fn read_request_inner(stream: &mut TcpStream) -> Result<HttpRequest> {
     })
 }
 
-#[derive(Debug)]
-enum RequestErrorMarker {
-    BadRequest,
-    PayloadTooLarge,
+fn is_interrupted_client_read(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::TimedOut
+            | ErrorKind::WouldBlock
+    )
 }
 
-impl std::fmt::Display for RequestErrorMarker {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BadRequest => formatter.write_str("bad request"),
-            Self::PayloadTooLarge => formatter.write_str("payload too large"),
+impl From<std::io::Error> for RequestError {
+    fn from(err: std::io::Error) -> Self {
+        if is_interrupted_client_read(&err) {
+            Self::Closed
+        } else {
+            Self::Bad("header read interrupted")
         }
     }
 }
-
-impl std::error::Error for RequestErrorMarker {}

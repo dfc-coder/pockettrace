@@ -10,8 +10,6 @@ pub const MAX_STATUS_LEN: usize = 50;
 pub const MAX_PATH_LEN: usize = 2048;
 pub const MAX_PAYLOAD_FIELD_BYTES: usize = 100 * 1024;
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-pub const WORKER_COUNT: usize = 8;
-pub const QUEUE_CAPACITY: usize = 64;
 
 pub fn db_path() -> &'static Path {
     Path::new(".pockettrace/pockettrace.db")

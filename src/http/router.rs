@@ -1,22 +1,34 @@
 use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::Result;
 
 use crate::{
-    domain::{validate_snapshot, Snapshot},
-    render,
+    domain::{Snapshot, validate_snapshot},
     storage::SqliteStore,
 };
 
 use super::{
-    request::{read_request, HttpRequest, RequestError},
+    events,
+    request::{HttpRequest, RequestError, read_request},
     response::write_response,
-    security::validate_request,
+    security::{RequestRejection, validate_request},
+    ui,
 };
 
-pub fn handle_connection(mut stream: std::net::TcpStream, db_path: &Path) -> Result<()> {
+const TRACE_PAGE_SIZE: usize = 50;
+
+pub fn handle_connection(
+    mut stream: std::net::TcpStream,
+    db_path: &Path,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<()> {
     let request = match read_request(&mut stream) {
         Ok(request) => request,
+        Err(RequestError::Closed) => return Ok(()),
         Err(RequestError::PayloadTooLarge) => {
             return write_response(
                 &mut stream,
@@ -25,7 +37,8 @@ pub fn handle_connection(mut stream: std::net::TcpStream, db_path: &Path) -> Res
                 "payload too large\n",
             );
         }
-        Err(RequestError::BadRequest) => {
+        Err(RequestError::Bad(reason)) => {
+            eprintln!("bad request: {reason}");
             return write_response(
                 &mut stream,
                 "400 Bad Request",
@@ -35,24 +48,35 @@ pub fn handle_connection(mut stream: std::net::TcpStream, db_path: &Path) -> Res
         }
     };
 
-    if validate_request(&request).is_err() {
-        if request.method == "POST"
-            && request.path == "/api/snapshots"
-            && !valid_content_type(&request)
-        {
-            return write_response(
+    if let Err(rejection) = validate_request(&request) {
+        return match rejection {
+            RequestRejection::Forbidden => write_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                "forbidden\n",
+            ),
+            RequestRejection::UnsupportedMediaType => write_response(
                 &mut stream,
                 "415 Unsupported Media Type",
                 "text/plain; charset=utf-8",
                 "unsupported media type\n",
-            );
-        }
+            ),
+        };
+    }
+
+    if request.method == "POST" && request.path == "/api/shutdown" {
+        shutdown.store(true, Ordering::Relaxed);
         return write_response(
             &mut stream,
-            "403 Forbidden",
+            "200 OK",
             "text/plain; charset=utf-8",
-            "forbidden\n",
+            "shutting down\n",
         );
+    }
+
+    if request.method == "GET" && request.path == "/api/events" {
+        return events::write_event_stream(stream, events::subscribe());
     }
 
     if request.method == "POST" && request.path == "/api/snapshots" {
@@ -83,26 +107,44 @@ pub fn handle_connection(mut stream: std::net::TcpStream, db_path: &Path) -> Res
 }
 
 fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'static str, String)> {
-    match (request.method.as_str(), request.path.as_str()) {
+    let (path, query) = split_path_query(&request.path);
+    match (request.method.as_str(), path) {
         ("GET", "/") => {
-            let store = SqliteStore::open(db_path)?;
+            let page = page_number(query);
+            let traces = paged_traces(db_path, page)?;
             Ok((
                 "200 OK",
                 "text/html; charset=utf-8",
-                render::render_index_page(&store.list_traces()?),
+                ui::render_index_page(&traces.items, page, traces.has_next),
             ))
         }
         ("POST", "/api/snapshots") => {
             import_snapshot_body_at(&request.body, db_path)?;
+            events::broadcast_trace_update();
             Ok(("200 OK", "text/plain; charset=utf-8", "ok\n".into()))
         }
-        _ if request.method == "GET" && request.path.starts_with("/traces/") => {
+        ("GET", "/partials/traces") => {
+            let page = page_number(query);
+            let traces = paged_traces(db_path, page)?;
+            Ok((
+                "200 OK",
+                "text/html; charset=utf-8",
+                ui::render_trace_list(&traces.items, page, traces.has_next),
+            ))
+        }
+        ("GET", "/assets/app.css") => Ok(("200 OK", "text/css; charset=utf-8", ui::APP_CSS.into())),
+        ("GET", "/assets/app.js") => Ok((
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            ui::APP_JS.into(),
+        )),
+        _ if request.method == "GET" && path.starts_with("/traces/") => {
             let store = SqliteStore::open(db_path)?;
-            match store.load_trace(&request.path[8..])? {
+            match store.load_trace(&path[8..])? {
                 Some(trace) => Ok((
                     "200 OK",
                     "text/html; charset=utf-8",
-                    render::render_trace_page(&trace)?,
+                    ui::render_trace_page(&trace)?,
                 )),
                 None => Ok((
                     "404 Not Found",
@@ -119,12 +161,31 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
     }
 }
 
-fn valid_content_type(request: &HttpRequest) -> bool {
-    let Some(content_type) = request.header("content-type") else {
-        return false;
-    };
-    let content_type = content_type.to_ascii_lowercase();
-    content_type == "application/json" || content_type == "application/json; charset=utf-8"
+struct TracePage {
+    items: Vec<crate::storage::TraceSummary>,
+    has_next: bool,
+}
+
+fn paged_traces(db_path: &Path, page: usize) -> Result<TracePage> {
+    let store = SqliteStore::open(db_path)?;
+    let offset = page.saturating_sub(1).saturating_mul(TRACE_PAGE_SIZE);
+    let mut items = store.list_traces(TRACE_PAGE_SIZE + 1, offset)?;
+    let has_next = items.len() > TRACE_PAGE_SIZE;
+    items.truncate(TRACE_PAGE_SIZE);
+    Ok(TracePage { items, has_next })
+}
+
+fn split_path_query(path: &str) -> (&str, Option<&str>) {
+    path.split_once('?')
+        .map_or((path, None), |(path, query)| (path, Some(query)))
+}
+
+fn page_number(query: Option<&str>) -> usize {
+    query
+        .and_then(|query| query.split('&').find_map(|part| part.strip_prefix("page=")))
+        .and_then(|page| page.parse().ok())
+        .filter(|page| *page > 0)
+        .unwrap_or(1)
 }
 
 pub fn import_snapshot_body_at(body: &[u8], db_path: &Path) -> Result<()> {

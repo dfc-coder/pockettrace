@@ -31,10 +31,10 @@ pub fn init_db(db: &Connection) -> Result<()> {
             output TEXT,
             attributes TEXT,
             error TEXT
-        );",
+            );
+            CREATE INDEX IF NOT EXISTS spans_trace_id_idx ON spans(trace_id);",
     )?;
-    ensure_payload_columns(db)?;
-    Ok(())
+    ensure_payload_columns(db)
 }
 
 fn ensure_payload_columns(db: &Connection) -> Result<()> {

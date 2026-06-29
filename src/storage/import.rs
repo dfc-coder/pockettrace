@@ -14,10 +14,10 @@ impl SqliteStore {
                 "INSERT INTO traces (id, name, duration_ms, status, input, output, attributes, error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
-                    trace.id.0,
-                    trace.name,
+                    trace.id.as_str(),
+                    trace.name.as_str(),
                     trace.duration_ms,
-                    trace.status,
+                    trace.status.as_str(),
                     json_text(&trace.payload.input)?,
                     json_text(&trace.payload.output)?,
                     json_text(&trace.payload.attributes)?,
@@ -30,12 +30,12 @@ impl SqliteStore {
                 "INSERT INTO spans (id, trace_id, parent_span_id, name, duration_ms, status, input, output, attributes, error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    span.id.0,
-                    span.trace_id.0,
-                    span.parent_span_id.as_ref().map(|id| id.0.as_str()),
-                    span.name,
+                    span.id.as_str(),
+                    span.trace_id.as_str(),
+                    span.parent_span_id.as_deref(),
+                    span.name.as_str(),
                     span.duration_ms,
-                    span.status,
+                    span.status.as_str(),
                     json_text(&span.payload.input)?,
                     json_text(&span.payload.output)?,
                     json_text(&span.payload.attributes)?,

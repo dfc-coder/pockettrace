@@ -24,7 +24,7 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
 
 fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
     for trace in traces {
-        validate_id("trace id", &trace.id.0)?;
+        validate_id("trace id", &trace.id)?;
         validate_len("trace name", &trace.name, MAX_NAME_LEN)?;
         validate_len("trace status", &trace.status, MAX_STATUS_LEN)?;
         validate_payload(&trace.payload)?;
@@ -34,10 +34,10 @@ fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
 
 fn validate_span_fields(spans: &[Span]) -> Result<()> {
     for span in spans {
-        validate_id("span id", &span.id.0)?;
-        validate_id("span trace_id", &span.trace_id.0)?;
+        validate_id("span id", &span.id)?;
+        validate_id("span trace_id", &span.trace_id)?;
         if let Some(parent_id) = &span.parent_span_id {
-            validate_id("span parent_span_id", &parent_id.0)?;
+            validate_id("span parent_span_id", parent_id)?;
         }
         validate_len("span name", &span.name, MAX_NAME_LEN)?;
         validate_len("span status", &span.status, MAX_STATUS_LEN)?;
@@ -81,7 +81,7 @@ fn validate_trace_ids(traces: &[Trace]) -> Result<HashSet<&TraceId>> {
     let mut trace_ids = HashSet::new();
     for trace in traces {
         if !trace_ids.insert(&trace.id) {
-            bail!("duplicate trace id: {}", trace.id.0);
+            bail!("duplicate trace id: {}", trace.id);
         }
     }
     Ok(trace_ids)
@@ -94,13 +94,13 @@ fn validate_span_ids_and_trace_refs<'a>(
     let mut span_trace_ids = HashMap::new();
     for span in spans {
         if span_trace_ids.contains_key(&span.id) {
-            bail!("duplicate span id: {}", span.id.0);
+            bail!("duplicate span id: {}", span.id);
         }
         if !trace_ids.contains(&span.trace_id) {
             bail!(
                 "span {} references missing trace_id: {}",
-                span.id.0,
-                span.trace_id.0
+                span.id,
+                span.trace_id
             );
         }
         span_trace_ids.insert(&span.id, &span.trace_id);
@@ -117,17 +117,17 @@ fn validate_parent_span_refs(
             let Some(parent_trace_id) = span_trace_ids.get(parent_id) else {
                 bail!(
                     "span {} references missing parent_span_id: {}",
-                    span.id.0,
-                    parent_id.0
+                    span.id,
+                    parent_id
                 );
             };
             if **parent_trace_id != span.trace_id {
                 bail!(
                     "span {} parent {} belongs to trace {} not {}",
-                    span.id.0,
-                    parent_id.0,
-                    parent_trace_id.0,
-                    span.trace_id.0
+                    span.id,
+                    parent_id,
+                    parent_trace_id,
+                    span.trace_id
                 );
             }
         }

@@ -27,16 +27,4 @@ impl SqliteStore {
         init_db(&db)?;
         Ok(Self { db })
     }
-
-    pub fn journal_mode(&self) -> Result<String> {
-        Ok(self
-            .db
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?)
-    }
-
-    pub fn busy_timeout(&self) -> Result<u64> {
-        Ok(self
-            .db
-            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))?)
-    }
 }
