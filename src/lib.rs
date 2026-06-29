@@ -10,7 +10,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
     use std::path::PathBuf;
-    use std::sync::{Arc, atomic::AtomicBool};
+    use std::sync::{atomic::AtomicBool, Arc};
 
     fn temp_db() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -117,9 +117,9 @@ mod tests {
         let listed = store.list_traces(50, 0)?;
         assert_eq!(
             listed.iter().map(|t| &t.id).collect::<Vec<_>>(),
-            vec!["trace_1", "trace_2"]
+            vec!["trace_2", "trace_1"]
         );
-        assert_eq!(store.list_traces(1, 1)?[0].id, "trace_2");
+        assert_eq!(store.list_traces(1, 1)?[0].id, "trace_1");
         let page = http::ui::render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
         assert!(page.contains("batch.run 900ms ok"));
         assert!(page.contains("└── tool.call 220ms ok"));
@@ -135,6 +135,51 @@ mod tests {
         )?;
         let store = SqliteStore::open(&db_path)?;
         assert!(store.load_trace("trace_2")?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn import_snapshot_is_idempotent() -> Result<()> {
+        let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/multi_run.json"))?;
+        let db_path = temp_db();
+        let mut store = SqliteStore::open_or_create(&db_path)?;
+        store.import_snapshot(&snapshot)?;
+        store.import_snapshot(&snapshot)?;
+        assert_eq!(count_rows(&db_path, "traces")?, 2);
+        assert_eq!(count_rows(&db_path, "spans")?, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn replay_with_changed_status_does_not_overwrite_failed_trace() -> Result<()> {
+        let db_path = temp_db();
+        let mut store = SqliteStore::open_or_create(&db_path)?;
+        let failed = Snapshot {
+            traces: vec![Trace {
+                id: "trace_replay".into(),
+                name: "same execution".into(),
+                duration_ms: 1,
+                status: "failed".into(),
+                payload: Payload::default(),
+            }],
+            spans: vec![],
+        };
+        let ok_replay = Snapshot {
+            traces: vec![Trace {
+                id: "trace_replay".into(),
+                name: "same execution".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            }],
+            spans: vec![],
+        };
+        store.import_snapshot(&failed)?;
+        assert!(store.import_snapshot(&ok_replay).is_err());
+        assert_eq!(
+            store.load_trace("trace_replay")?.unwrap().trace.status,
+            "failed"
+        );
         Ok(())
     }
 
@@ -240,10 +285,8 @@ mod tests {
                             post_snapshot(addr, &snapshot_json(id)).starts_with("HTTP/1.1 200 OK")
                         );
                     } else {
-                        assert!(
-                            post_snapshot(addr, "{bad json")
-                                .starts_with("HTTP/1.1 400 Bad Request")
-                        );
+                        assert!(post_snapshot(addr, "{bad json")
+                            .starts_with("HTTP/1.1 400 Bad Request"));
                     }
                 })
             })
@@ -297,29 +340,25 @@ mod tests {
     fn security_controls_return_controlled_responses() {
         let (addr, _) = start_test_server();
         assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n").starts_with("HTTP/1.1 413 Payload Too Large"));
-        assert!(
-            http_request(
-                addr,
-                &format!(
-                    "GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nX-Fill: {}\r\n\r\n",
-                    "a".repeat(config::MAX_HEADER_BYTES)
-                )
+        assert!(http_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nX-Fill: {}\r\n\r\n",
+                "a".repeat(config::MAX_HEADER_BYTES)
             )
-            .starts_with("HTTP/1.1 400 Bad Request")
-        );
+        )
+        .starts_with("HTTP/1.1 400 Bad Request"));
         let unsupported = http_request(
             addr,
             "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(unsupported.starts_with("HTTP/1.1 415 Unsupported Media Type"));
         assert!(unsupported.contains("unsupported media type"));
-        assert!(
-            http_request(
-                addr,
-                "POST /unknown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"
-            )
-            .starts_with("HTTP/1.1 405 Method Not Allowed")
-        );
+        assert!(http_request(
+            addr,
+            "POST /unknown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 405 Method Not Allowed"));
         assert!(
             http_request(addr, "GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n")
                 .starts_with("HTTP/1.1 403 Forbidden")
@@ -521,9 +560,6 @@ mod tests {
         let app = get(addr, "/assets/app.js");
         assert!(app.contains("new EventSource('/api/events')"));
         assert!(app.contains("fetch('/api/shutdown', { method: 'POST' })"));
-        let example = get(addr, "/examples/event-loop");
-        assert!(example.contains("PocketTrace event loop"));
-        assert!(get(addr, "/examples/event-loop.js").contains("ui.click"));
         let partial = get(addr, "/partials/traces");
         assert!(partial.contains("/traces/trace_1"));
         assert!(partial.contains("trace-row status-ok"));

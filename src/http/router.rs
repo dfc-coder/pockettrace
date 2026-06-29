@@ -1,21 +1,21 @@
 use std::path::Path;
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 
 use anyhow::Result;
 
 use crate::{
-    domain::{Snapshot, validate_snapshot},
+    domain::{validate_snapshot, Snapshot},
     storage::SqliteStore,
 };
 
 use super::{
     events,
-    request::{HttpRequest, RequestError, read_request},
+    request::{read_request, HttpRequest, RequestError},
     response::write_response,
-    security::{RequestRejection, validate_request},
+    security::{validate_request, RequestRejection},
     ui,
 };
 
@@ -111,11 +111,11 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
     match (request.method.as_str(), path) {
         ("GET", "/") => {
             let page = page_number(query);
-            let traces = paged_traces(db_path, page)?;
+            let (traces, has_next) = paged_traces(db_path, page)?;
             Ok((
                 "200 OK",
                 "text/html; charset=utf-8",
-                ui::render_index_page(&traces.items, page, traces.has_next),
+                ui::render_index_page(&traces, page, has_next),
             ))
         }
         ("POST", "/api/snapshots") => {
@@ -125,11 +125,11 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
         }
         ("GET", "/partials/traces") => {
             let page = page_number(query);
-            let traces = paged_traces(db_path, page)?;
+            let (traces, has_next) = paged_traces(db_path, page)?;
             Ok((
                 "200 OK",
                 "text/html; charset=utf-8",
-                ui::render_trace_list(&traces.items, page, traces.has_next),
+                ui::render_trace_list(&traces, page, has_next),
             ))
         }
         ("GET", "/assets/app.css") => Ok(("200 OK", "text/css; charset=utf-8", ui::APP_CSS.into())),
@@ -137,21 +137,6 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
             "200 OK",
             "application/javascript; charset=utf-8",
             ui::APP_JS.into(),
-        )),
-        ("GET", "/examples/event-loop") => Ok((
-            "200 OK",
-            "text/html; charset=utf-8",
-            include_str!("../../examples/javascript/eventLoop.html").into(),
-        )),
-        ("GET", "/examples/event-loop.js") => Ok((
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            include_str!("../../examples/javascript/eventLoop.js").into(),
-        )),
-        ("GET", "/examples/pockettrace.js") => Ok((
-            "200 OK",
-            "application/javascript; charset=utf-8",
-            include_str!("../../examples/javascript/pockettrace.js").into(),
         )),
         _ if request.method == "GET" && path.starts_with("/traces/") => {
             let store = SqliteStore::open(db_path)?;
@@ -176,18 +161,13 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
     }
 }
 
-struct TracePage {
-    items: Vec<crate::storage::TraceSummary>,
-    has_next: bool,
-}
-
-fn paged_traces(db_path: &Path, page: usize) -> Result<TracePage> {
+fn paged_traces(db_path: &Path, page: usize) -> Result<(Vec<crate::storage::TraceSummary>, bool)> {
     let store = SqliteStore::open(db_path)?;
     let offset = page.saturating_sub(1).saturating_mul(TRACE_PAGE_SIZE);
     let mut items = store.list_traces(TRACE_PAGE_SIZE + 1, offset)?;
     let has_next = items.len() > TRACE_PAGE_SIZE;
     items.truncate(TRACE_PAGE_SIZE);
-    Ok(TracePage { items, has_next })
+    Ok((items, has_next))
 }
 
 fn split_path_query(path: &str) -> (&str, Option<&str>) {

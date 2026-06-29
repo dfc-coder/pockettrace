@@ -233,50 +233,6 @@ cargo audit
 Release is blocked if any command fails or if `cargo audit` is unavailable and
 no equivalent vulnerability report is attached.
 
-## JavaScript SDK example
-
-The JavaScript files under `examples/javascript/` are the local-first SDK shape
-for real apps. They are not a published npm package yet.
-
-```js
-import { pockettrace } from "./pockettrace.js";
-
-const pt = pockettrace("http://127.0.0.1:4319");
-
-await pt.trace("agent loop", { input: { task } }, async () => {
-  const plan = await pt.span("plan", () => planner(task));
-  pt.event("decision", { reason: "smallest safe patch" });
-  return pt.span("apply", { input: plan }, () => apply(plan));
-});
-
-await pt.flush();
-```
-
-API surface:
-
-- `pockettrace(url?)` creates a local client.
-- `trace(name, payload?, fn)` records one top-level run.
-- `span(name, payload?, fn)` records a nested step inside a trace.
-- `event(name, input)` records a high-level event. Inside a trace it becomes a
-  span; outside a trace it becomes one top-level event trace. Call `flush()` when
-  you want to send buffered traces/spans.
-- `flush()` sends buffered traces/spans to `POST /api/snapshots` and clears the
-  buffer after success.
-
-Run the Node example:
-
-```bash
-node examples/javascript/realApp.js
-```
-
-To test a controlled browser event loop, run PocketTrace and open:
-
-```text
-http://127.0.0.1:4319/examples/event-loop
-```
-
-Clicks and key presses flush traces through the local example client.
-
 ## Known limitations
 
 - Local-only HTTP server.

@@ -634,11 +634,29 @@ pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -
         html_escape(&trace_label)
     );
 
+    let pager = if page <= 1 && !has_next {
+        String::new()
+    } else {
+        let prev = if page > 1 {
+            format!("<a href=\"/?page={}\">Previous</a>", page - 1)
+        } else {
+            "<span>Previous</span>".into()
+        };
+        let next = if has_next {
+            format!("<a href=\"/?page={}\">Next</a>", page + 1)
+        } else {
+            "<span>Next</span>".into()
+        };
+        format!(
+            "<nav class=\"pager\" aria-label=\"Trace pages\">{prev}<span>Page {page}</span>{next}</nav>"
+        )
+    };
+
     if traces.is_empty() {
         html.push_str(
             "<div class=\"empty-state\"><strong>No traces captured.</strong><span>POST a snapshot to <code>/api/snapshots</code> and this buffer will update locally.</span></div>",
         );
-        html.push_str(&pagination(page, has_next));
+        html.push_str(&pager);
         return html;
     }
 
@@ -657,27 +675,8 @@ pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -
     }
 
     html.push_str("</div>");
-    html.push_str(&pagination(page, has_next));
+    html.push_str(&pager);
     html
-}
-
-fn pagination(page: usize, has_next: bool) -> String {
-    if page <= 1 && !has_next {
-        return String::new();
-    }
-    let prev = if page > 1 {
-        format!("<a href=\"/?page={}\">Previous</a>", page - 1)
-    } else {
-        "<span>Previous</span>".into()
-    };
-    let next = if has_next {
-        format!("<a href=\"/?page={}\">Next</a>", page + 1)
-    } else {
-        "<span>Next</span>".into()
-    };
-    format!(
-        "<nav class=\"pager\" aria-label=\"Trace pages\">{prev}<span>Page {page}</span>{next}</nav>"
-    )
 }
 
 pub fn render_trace_page(stored: &StoredTrace) -> Result<String> {

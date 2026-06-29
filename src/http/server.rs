@@ -1,5 +1,5 @@
 use std::net::TcpListener;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{atomic::AtomicBool, Arc};
 
 use anyhow::Result;
 

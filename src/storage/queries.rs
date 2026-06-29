@@ -1,9 +1,9 @@
 use anyhow::Result;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{params, OptionalExtension};
 
 use crate::domain::{Span, StoredTrace, Trace};
 
-use super::{SqliteStore, import::payload_from_row};
+use super::{import::payload_from_row, SqliteStore};
 
 pub struct TraceSummary {
     pub id: String,
@@ -15,7 +15,7 @@ pub struct TraceSummary {
 impl SqliteStore {
     pub fn list_traces(&self, limit: usize, offset: usize) -> Result<Vec<TraceSummary>> {
         let mut stmt = self.db.prepare(
-            "SELECT id, name, duration_ms, status FROM traces ORDER BY id LIMIT ?1 OFFSET ?2",
+            "SELECT id, name, duration_ms, status FROM traces ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
         )?;
         Ok(stmt
             .query_map(params![limit, offset], |row| {

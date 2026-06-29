@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use rusqlite::params;
 use serde_json::Value;
 
@@ -10,24 +10,51 @@ impl SqliteStore {
     pub fn import_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
         let tx = self.db.transaction()?;
         for trace in &snapshot.traces {
-            tx.execute(
-                "INSERT INTO traces (id, name, duration_ms, status, input, output, attributes, error)
+            let input = json_text(&trace.payload.input)?;
+            let output = json_text(&trace.payload.output)?;
+            let attributes = json_text(&trace.payload.attributes)?;
+            let error = json_text(&trace.payload.error)?;
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO traces (id, name, duration_ms, status, input, output, attributes, error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     trace.id.as_str(),
                     trace.name.as_str(),
                     trace.duration_ms,
                     trace.status.as_str(),
-                    json_text(&trace.payload.input)?,
-                    json_text(&trace.payload.output)?,
-                    json_text(&trace.payload.attributes)?,
-                    json_text(&trace.payload.error)?,
+                    input,
+                    output,
+                    attributes,
+                    error,
                 ],
             )?;
+            if inserted == 0 {
+                let matches_existing: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1 AND name = ?2 AND duration_ms = ?3 AND status = ?4 AND input IS ?5 AND output IS ?6 AND attributes IS ?7 AND error IS ?8)",
+                    params![
+                        trace.id.as_str(),
+                        trace.name.as_str(),
+                        trace.duration_ms,
+                        trace.status.as_str(),
+                        input,
+                        output,
+                        attributes,
+                        error,
+                    ],
+                    |row| row.get(0),
+                )?;
+                if !matches_existing {
+                    bail!("conflicting trace id: {}", trace.id);
+                }
+            }
         }
         for span in &snapshot.spans {
-            tx.execute(
-                "INSERT INTO spans (id, trace_id, parent_span_id, name, duration_ms, status, input, output, attributes, error)
+            let input = json_text(&span.payload.input)?;
+            let output = json_text(&span.payload.output)?;
+            let attributes = json_text(&span.payload.attributes)?;
+            let error = json_text(&span.payload.error)?;
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO spans (id, trace_id, parent_span_id, name, duration_ms, status, input, output, attributes, error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     span.id.as_str(),
@@ -36,12 +63,33 @@ impl SqliteStore {
                     span.name.as_str(),
                     span.duration_ms,
                     span.status.as_str(),
-                    json_text(&span.payload.input)?,
-                    json_text(&span.payload.output)?,
-                    json_text(&span.payload.attributes)?,
-                    json_text(&span.payload.error)?,
+                    input,
+                    output,
+                    attributes,
+                    error,
                 ],
             )?;
+            if inserted == 0 {
+                let matches_existing: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM spans WHERE id = ?1 AND trace_id = ?2 AND parent_span_id IS ?3 AND name = ?4 AND duration_ms = ?5 AND status = ?6 AND input IS ?7 AND output IS ?8 AND attributes IS ?9 AND error IS ?10)",
+                    params![
+                        span.id.as_str(),
+                        span.trace_id.as_str(),
+                        span.parent_span_id.as_deref(),
+                        span.name.as_str(),
+                        span.duration_ms,
+                        span.status.as_str(),
+                        input,
+                        output,
+                        attributes,
+                        error,
+                    ],
+                    |row| row.get(0),
+                )?;
+                if !matches_existing {
+                    bail!("conflicting span id: {}", span.id);
+                }
+            }
         }
         tx.commit()?;
         Ok(())
