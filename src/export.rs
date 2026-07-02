@@ -2,7 +2,10 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use crate::domain::{SNAPSHOT_SCHEMA_VERSION, StoredTrace};
+use crate::{
+    domain::{StoredTrace, SNAPSHOT_SCHEMA_VERSION},
+    tree_text::render_trace_tree_text,
+};
 
 const REDACTED: &str = "[REDACTED]";
 const SENSITIVE_KEYS: [&str; 10] = [
@@ -44,13 +47,10 @@ pub fn trace_markdown(trace: &StoredTrace) -> String {
     if !trace.spans.is_empty() {
         let _ = writeln!(out);
         let _ = writeln!(out, "## Spans");
-        for span in &trace.spans {
-            let _ = writeln!(
-                out,
-                "- `{}` — {} ms — {}",
-                span.name, span.duration_ms, span.status
-            );
-        }
+        let _ = writeln!(out);
+        let _ = writeln!(out, "```text");
+        out.push_str(&render_trace_tree_text(trace));
+        let _ = writeln!(out, "```");
     }
     out
 }
