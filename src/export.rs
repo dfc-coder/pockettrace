@@ -46,7 +46,7 @@ pub fn trace_markdown(trace: &StoredTrace) -> String {
     }
     if !trace.spans.is_empty() {
         let _ = writeln!(out);
-        let _ = writeln!(out, "## Spans");
+        let _ = writeln!(out, "## Execution tree");
         let _ = writeln!(out);
         let _ = writeln!(out, "```text");
         out.push_str(&render_trace_tree_text(trace));

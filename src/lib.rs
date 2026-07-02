@@ -1073,7 +1073,7 @@ mod tests {
             };
 
             let markdown = crate::export::trace_markdown(&trace);
-            assert!(markdown.contains("## Spans"));
+            assert!(markdown.contains("## Execution tree"));
             assert!(markdown.contains("```text"));
             assert!(markdown.contains("checkout 120ms ok"));
             assert!(markdown.contains("charge-card 54ms error"));
