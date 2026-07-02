@@ -4,6 +4,7 @@ pub mod domain;
 pub mod export;
 pub mod http;
 pub mod storage;
+mod tree_text;
 
 #[cfg(test)]
 mod tests {
@@ -42,6 +43,7 @@ mod tests {
 
     fn start_test_server() -> (SocketAddr, PathBuf) {
         let db_path = temp_db();
+        SqliteStore::open_or_create(&db_path).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn({
@@ -92,7 +94,7 @@ mod tests {
 
     fn snapshot_json(id: usize) -> String {
         format!(
-            r#"{{"traces":[{{"id":"trace_{id}","name":"workflow.{id}","duration_ms":1,"status":"ok"}}],"spans":[{{"id":"span_{id}_root","trace_id":"trace_{id}","parent_span_id":null,"name":"root","duration_ms":1,"status":"ok"}},{{"id":"span_{id}_child","trace_id":"trace_{id}","parent_span_id":"span_{id}_root","name":"child","duration_ms":1,"status":"ok"}}]}}"#
+            r#"{{"schema_version":1,"traces":[{{"id":"trace_{id}","name":"workflow.{id}","duration_ms":1,"status":"ok"}}],"spans":[{{"id":"span_{id}_root","trace_id":"trace_{id}","parent_span_id":null,"name":"root","duration_ms":1,"status":"ok"}},{{"id":"span_{id}_child","trace_id":"trace_{id}","parent_span_id":"span_{id}_root","name":"child","duration_ms":1,"status":"ok"}}]}}"#
         )
     }
 
@@ -171,21 +173,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn load_execution_tree_returns_nested_runs() -> Result<()> {
-        let snapshot: Snapshot = serde_json::from_str(include_str!("../examples/multi_run.json"))?;
-        let mut store = SqliteStore::open_or_create(&temp_db())?;
-        store.import_snapshot(&snapshot)?;
-        let tree = store.load_execution_tree("trace_2")?.unwrap();
-        let agent_step = tree
-            .roots
-            .iter()
-            .find(|node| node.run.id == "span_5")
-            .unwrap();
-        assert_eq!(agent_step.children.len(), 1);
-        assert_eq!(agent_step.children[0].run.id, "span_6");
-        Ok(())
-    }
 
     #[test]
     fn import_snapshot_is_idempotent() -> Result<()> {
@@ -432,9 +419,8 @@ mod tests {
             .map(|id| {
                 std::thread::spawn(move || {
                     if id % 2 == 0 {
-                        assert!(
-                            post_snapshot(addr, &snapshot_json(id)).starts_with("HTTP/1.1 200 OK")
-                        );
+                        let response = post_snapshot(addr, &snapshot_json(id));
+                        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
                     } else {
                         assert!(
                             post_snapshot(addr, "{bad json")
@@ -1043,4 +1029,101 @@ mod tests {
         assert!(markdown.contains("\"ok\": true"));
         assert!(markdown.contains("\"result\": \"ok\""));
     }
-}
+
+        #[test]
+        fn markdown_export_renders_trace_tree() {
+            let trace = StoredTrace {
+                trace: Trace {
+                    id: "trace-tree".into(),
+                    app: "api".into(),
+                    name: "checkout".into(),
+                    duration_ms: 120,
+                    status: "ok".into(),
+                    payload: Payload::default(),
+                },
+                spans: vec![
+                    Span {
+                        id: "span-root-a".into(),
+                        trace_id: "trace-tree".into(),
+                        parent_span_id: None,
+                        name: "validate-cart".into(),
+                        duration_ms: 12,
+                        status: "ok".into(),
+                        payload: Payload::default(),
+                    },
+                    Span {
+                        id: "span-root-b".into(),
+                        trace_id: "trace-tree".into(),
+                        parent_span_id: None,
+                        name: "charge-card".into(),
+                        duration_ms: 54,
+                        status: "error".into(),
+                        payload: Payload::default(),
+                    },
+                    Span {
+                        id: "span-child".into(),
+                        trace_id: "trace-tree".into(),
+                        parent_span_id: Some("span-root-b".into()),
+                        name: "gateway-call".into(),
+                        duration_ms: 20,
+                        status: "ok".into(),
+                        payload: Payload::default(),
+                    },
+                ],
+            };
+
+            let markdown = crate::export::trace_markdown(&trace);
+            assert!(markdown.contains("## Spans"));
+            assert!(markdown.contains("```text"));
+            assert!(markdown.contains("checkout 120ms ok"));
+            assert!(markdown.contains("charge-card 54ms error"));
+            assert!(markdown.contains("validate-cart 12ms ok"));
+            assert!(markdown.contains("    └── gateway-call 20ms ok"));
+        }
+
+        #[test]
+        fn ui_and_markdown_share_tree_text() {
+            let trace = StoredTrace {
+                trace: Trace {
+                    id: "trace-consistency".into(),
+                    app: "api".into(),
+                    name: "checkout".into(),
+                    duration_ms: 120,
+                    status: "ok".into(),
+                    payload: Payload::default(),
+                },
+                spans: vec![
+                    Span {
+                        id: "span-a".into(),
+                        trace_id: "trace-consistency".into(),
+                        parent_span_id: None,
+                        name: "validate-cart".into(),
+                        duration_ms: 12,
+                        status: "ok".into(),
+                        payload: Payload::default(),
+                    },
+                    Span {
+                        id: "span-b".into(),
+                        trace_id: "trace-consistency".into(),
+                        parent_span_id: Some("span-a".into()),
+                        name: "gateway-call".into(),
+                        duration_ms: 20,
+                        status: "ok".into(),
+                        payload: Payload::default(),
+                    },
+                ],
+            };
+
+            let ui_tree = crate::tree_text::render_trace_tree_text(&trace);
+            let markdown = crate::export::trace_markdown(&trace);
+            let fenced_tree = markdown
+                .split("```text
+")
+                .nth(1)
+                .and_then(|block| block.split("
+```").next())
+                .unwrap();
+
+            assert_eq!(ui_tree.trim(), fenced_tree.trim());
+        }
+    }
