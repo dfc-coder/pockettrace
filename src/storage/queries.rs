@@ -1,31 +1,60 @@
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
-use crate::domain::{Span, StoredTrace, Trace};
+use crate::domain::{ExecutionTree, Run, Span, StoredTrace, Trace};
 
-use super::{import::payload_from_row, SqliteStore};
+use super::{SqliteStore, import::payload_from_row};
 
 pub struct TraceSummary {
     pub id: String,
+    pub app: String,
     pub name: String,
     pub duration_ms: u64,
     pub status: String,
 }
 
+#[derive(Default)]
+pub struct TraceFilter {
+    pub app: String,
+    pub q: String,
+    pub status: String,
+}
+
 impl SqliteStore {
-    pub fn list_traces(&self, limit: usize, offset: usize) -> Result<Vec<TraceSummary>> {
+    pub fn list_traces(
+        &self,
+        limit: usize,
+        offset: usize,
+        filter: &TraceFilter,
+    ) -> Result<Vec<TraceSummary>> {
+        let like = format!("%{}%", filter.q);
         let mut stmt = self.db.prepare(
-            "SELECT id, name, duration_ms, status FROM traces ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
+            "SELECT id, app, name, duration_ms, status FROM traces
+             WHERE (?3 = '' OR app = ?3)
+               AND (?4 = '' OR status = ?4)
+               AND (?5 = ''
+                    OR id LIKE ?6 OR app LIKE ?6 OR name LIKE ?6 OR status LIKE ?6
+                    OR input LIKE ?6 OR output LIKE ?6 OR attributes LIKE ?6 OR error LIKE ?6
+                    OR EXISTS (
+                        SELECT 1 FROM spans
+                        WHERE spans.trace_id = traces.id
+                          AND (spans.name LIKE ?6 OR spans.status LIKE ?6 OR spans.input LIKE ?6 OR spans.output LIKE ?6 OR spans.attributes LIKE ?6 OR spans.error LIKE ?6)
+                    ))
+             ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
         )?;
         Ok(stmt
-            .query_map(params![limit, offset], |row| {
-                Ok(TraceSummary {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    duration_ms: row.get(2)?,
-                    status: row.get(3)?,
-                })
-            })?
+            .query_map(
+                params![limit, offset, filter.app, filter.status, filter.q, like],
+                |row| {
+                    Ok(TraceSummary {
+                        id: row.get(0)?,
+                        app: row.get(1)?,
+                        name: row.get(2)?,
+                        duration_ms: row.get(3)?,
+                        status: row.get(4)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -33,15 +62,16 @@ impl SqliteStore {
         let trace = self
             .db
             .query_row(
-                "SELECT id, name, duration_ms, status, input, output, attributes, error FROM traces WHERE id = ?1",
+                "SELECT id, app, name, duration_ms, status, input, output, attributes, error FROM traces WHERE id = ?1",
                 [trace_id],
                 |row| {
                     Ok(Trace {
                         id: row.get(0)?,
-                        name: row.get(1)?,
-                        duration_ms: row.get(2)?,
-                        status: row.get(3)?,
-                        payload: payload_from_row(row, 4)?,
+                        app: row.get(1)?,
+                        name: row.get(2)?,
+                        duration_ms: row.get(3)?,
+                        status: row.get(4)?,
+                        payload: payload_from_row(row, 5)?,
                     })
                 },
             )
@@ -66,5 +96,24 @@ impl SqliteStore {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Some(StoredTrace { trace, spans }))
+    }
+
+    pub fn load_execution_tree(&self, trace_id: &str) -> Result<Option<ExecutionTree>> {
+        Ok(self.load_trace(trace_id)?.map(|stored| {
+            let runs = stored
+                .spans
+                .iter()
+                .map(|span| Run {
+                    id: span.id.clone(),
+                    trace_id: span.trace_id.clone(),
+                    parent_run_id: span.parent_span_id.clone(),
+                    name: span.name.clone(),
+                    duration_ms: span.duration_ms,
+                    status: span.status.clone(),
+                    payload: span.payload.clone(),
+                })
+                .collect();
+            ExecutionTree::from_stored_trace(stored.trace, runs)
+        }))
     }
 }

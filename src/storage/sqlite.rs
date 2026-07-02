@@ -14,6 +14,7 @@ impl SqliteStore {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .with_context(|| format!("open database {}", path.display()))?;
         configure_db(&db)?;
+        init_db(&db)?;
         Ok(Self { db })
     }
 

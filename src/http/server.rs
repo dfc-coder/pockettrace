@@ -1,18 +1,22 @@
 use std::net::TcpListener;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::path::Path;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use anyhow::Result;
 
-use crate::config::db_path;
-
 use super::worker_pool::run_server;
 
-pub fn serve() -> Result<()> {
+pub fn serve(db_path: &Path) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:4319")?;
-    eprintln!("pockettrace listening on http://127.0.0.1:4319");
+    eprintln!("pockettrace {}", env!("CARGO_PKG_VERSION"));
+    eprintln!("local url: http://127.0.0.1:4319");
+    eprintln!("db path: {}", db_path.display());
+    eprintln!(
+        "shutdown: curl -i -X POST http://127.0.0.1:4319/api/shutdown -H 'Host: 127.0.0.1:4319' -H 'Content-Length: 0'"
+    );
     run_server(
         listener,
-        db_path().to_path_buf(),
+        db_path.to_path_buf(),
         Arc::new(AtomicBool::new(false)),
     )
 }
