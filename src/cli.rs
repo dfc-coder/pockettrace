@@ -3,12 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 
 use crate::{
     config,
-    domain::{Snapshot, validate_snapshot},
+    domain::{validate_snapshot, Snapshot},
     storage::{SqliteStore, TraceFilter},
+    tree_text::render_trace_tree_text,
 };
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
@@ -77,6 +78,16 @@ pub fn run_with_db_path(args: impl Iterator<Item = String>, db_path: &Path) -> R
                 Err(err) => Err(err.context("see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")),
             }
         }
+        Some("tree") => {
+            let Some(trace_id) = args.next() else {
+                bail!("usage: pockettrace help");
+            };
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            print!("{}", tree_text(db_path, &trace_id)?);
+            Ok(())
+        }
         Some("ingest") => {
             let Some(path) = args.next() else {
                 bail!("usage: pockettrace help");
@@ -133,7 +144,7 @@ fn parse_global_flags(
 }
 
 pub fn usage_text() -> String {
-    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|ingest <file>|validate <file>]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n"
+    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|tree <trace-id>|ingest <file>|validate <file>]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n"
         .to_string()
 }
 
@@ -159,6 +170,14 @@ pub fn export_markdown(db_path: &Path, trace_id: &str) -> Result<String> {
         bail!("trace not found: {trace_id}; try pockettrace list or pockettrace search <query>");
     };
     Ok(crate::export::trace_markdown(&trace))
+}
+
+pub fn tree_text(db_path: &Path, trace_id: &str) -> Result<String> {
+    let store = SqliteStore::open(db_path)?;
+    let Some(trace) = store.load_trace(trace_id)? else {
+        bail!("trace not found: {trace_id}");
+    };
+    Ok(render_trace_tree_text(&trace))
 }
 
 pub fn ingest_file(db_path: &Path, path: &Path) -> Result<()> {
