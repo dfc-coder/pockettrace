@@ -12,6 +12,7 @@ pub fn init_db(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS traces (
             id TEXT PRIMARY KEY,
+            app TEXT NOT NULL DEFAULT '',
             name TEXT NOT NULL,
             duration_ms INTEGER NOT NULL,
             status TEXT NOT NULL,
@@ -31,22 +32,47 @@ pub fn init_db(db: &Connection) -> Result<()> {
             output TEXT,
             attributes TEXT,
             error TEXT
-            );
-            CREATE INDEX IF NOT EXISTS spans_trace_id_idx ON spans(trace_id);",
+        );",
     )?;
-    ensure_payload_columns(db)
+    ensure_columns(
+        db,
+        "traces",
+        &[
+            ("app", "TEXT NOT NULL DEFAULT ''"),
+            ("input", "TEXT"),
+            ("output", "TEXT"),
+            ("attributes", "TEXT"),
+            ("error", "TEXT"),
+        ],
+    )?;
+    ensure_columns(
+        db,
+        "spans",
+        &[
+            ("input", "TEXT"),
+            ("output", "TEXT"),
+            ("attributes", "TEXT"),
+            ("error", "TEXT"),
+        ],
+    )?;
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS traces_app_idx ON traces(app);
+        CREATE INDEX IF NOT EXISTS spans_trace_id_idx ON spans(trace_id);",
+    )?;
+    Ok(())
 }
 
-fn ensure_payload_columns(db: &Connection) -> Result<()> {
-    for table in ["traces", "spans"] {
-        let columns = db
-            .prepare(&format!("PRAGMA table_info({table})"))?
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for column in ["input", "output", "attributes", "error"] {
-            if !columns.iter().any(|existing| existing == column) {
-                db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])?;
-            }
+fn ensure_columns(db: &Connection, table: &str, required: &[(&str, &str)]) -> Result<()> {
+    let columns = db
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (column, definition) in required {
+        if !columns.iter().any(|existing| existing == column) {
+            db.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )?;
         }
     }
     Ok(())

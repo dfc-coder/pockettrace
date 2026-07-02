@@ -1,14 +1,22 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 use crate::config::{
     MAX_ID_LEN, MAX_NAME_LEN, MAX_PAYLOAD_FIELD_BYTES, MAX_SPANS, MAX_STATUS_LEN, MAX_TRACES,
 };
 
-use super::{Payload, Snapshot, Span, SpanId, Trace, TraceId};
+use super::{Payload, Snapshot, Span, Trace};
+
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
+    if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        bail!(
+            "unsupported snapshot schema version: {}",
+            snapshot.schema_version
+        );
+    }
     if snapshot.traces.len() > MAX_TRACES {
         bail!("snapshot has too many traces: max {MAX_TRACES}");
     }
@@ -25,6 +33,7 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
 fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
     for trace in traces {
         validate_id("trace id", &trace.id)?;
+        validate_len("trace app", &trace.app, MAX_NAME_LEN)?;
         validate_len("trace name", &trace.name, MAX_NAME_LEN)?;
         validate_len("trace status", &trace.status, MAX_STATUS_LEN)?;
         validate_payload(&trace.payload)?;
@@ -77,10 +86,10 @@ fn validate_payload(payload: &Payload) -> Result<()> {
     Ok(())
 }
 
-fn validate_trace_ids(traces: &[Trace]) -> Result<HashSet<&TraceId>> {
+fn validate_trace_ids(traces: &[Trace]) -> Result<HashSet<&str>> {
     let mut trace_ids = HashSet::new();
     for trace in traces {
-        if !trace_ids.insert(&trace.id) {
+        if !trace_ids.insert(trace.id.as_str()) {
             bail!("duplicate trace id: {}", trace.id);
         }
     }
@@ -89,39 +98,36 @@ fn validate_trace_ids(traces: &[Trace]) -> Result<HashSet<&TraceId>> {
 
 fn validate_span_ids_and_trace_refs<'a>(
     spans: &'a [Span],
-    trace_ids: &HashSet<&TraceId>,
-) -> Result<HashMap<&'a SpanId, &'a TraceId>> {
+    trace_ids: &HashSet<&str>,
+) -> Result<HashMap<&'a str, &'a str>> {
     let mut span_trace_ids = HashMap::new();
     for span in spans {
-        if span_trace_ids.contains_key(&span.id) {
+        if span_trace_ids.contains_key(span.id.as_str()) {
             bail!("duplicate span id: {}", span.id);
         }
-        if !trace_ids.contains(&span.trace_id) {
+        if !trace_ids.contains(span.trace_id.as_str()) {
             bail!(
                 "span {} references missing trace_id: {}",
                 span.id,
                 span.trace_id
             );
         }
-        span_trace_ids.insert(&span.id, &span.trace_id);
+        span_trace_ids.insert(span.id.as_str(), span.trace_id.as_str());
     }
     Ok(span_trace_ids)
 }
 
-fn validate_parent_span_refs(
-    spans: &[Span],
-    span_trace_ids: &HashMap<&SpanId, &TraceId>,
-) -> Result<()> {
+fn validate_parent_span_refs(spans: &[Span], span_trace_ids: &HashMap<&str, &str>) -> Result<()> {
     for span in spans {
         if let Some(parent_id) = &span.parent_span_id {
-            let Some(parent_trace_id) = span_trace_ids.get(parent_id) else {
+            let Some(parent_trace_id) = span_trace_ids.get(parent_id.as_str()) else {
                 bail!(
                     "span {} references missing parent_span_id: {}",
                     span.id,
                     parent_id
                 );
             };
-            if **parent_trace_id != span.trace_id {
+            if *parent_trace_id != span.trace_id {
                 bail!(
                     "span {} parent {} belongs to trace {} not {}",
                     span.id,

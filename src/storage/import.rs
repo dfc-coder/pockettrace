@@ -1,13 +1,14 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use rusqlite::params;
 use serde_json::Value;
 
-use crate::domain::{Payload, Snapshot};
+use crate::domain::{Payload, Snapshot, validate_snapshot};
 
 use super::SqliteStore;
 
 impl SqliteStore {
     pub fn import_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
+        validate_snapshot(snapshot)?;
         let tx = self.db.transaction()?;
         for trace in &snapshot.traces {
             let input = json_text(&trace.payload.input)?;
@@ -15,10 +16,11 @@ impl SqliteStore {
             let attributes = json_text(&trace.payload.attributes)?;
             let error = json_text(&trace.payload.error)?;
             let inserted = tx.execute(
-                "INSERT OR IGNORE INTO traces (id, name, duration_ms, status, input, output, attributes, error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR IGNORE INTO traces (id, app, name, duration_ms, status, input, output, attributes, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     trace.id.as_str(),
+                    trace.app.as_str(),
                     trace.name.as_str(),
                     trace.duration_ms,
                     trace.status.as_str(),
@@ -30,9 +32,10 @@ impl SqliteStore {
             )?;
             if inserted == 0 {
                 let matches_existing: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1 AND name = ?2 AND duration_ms = ?3 AND status = ?4 AND input IS ?5 AND output IS ?6 AND attributes IS ?7 AND error IS ?8)",
+                    "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1 AND app = ?2 AND name = ?3 AND duration_ms = ?4 AND status = ?5 AND input IS ?6 AND output IS ?7 AND attributes IS ?8 AND error IS ?9)",
                     params![
                         trace.id.as_str(),
+                        trace.app.as_str(),
                         trace.name.as_str(),
                         trace.duration_ms,
                         trace.status.as_str(),
@@ -48,6 +51,7 @@ impl SqliteStore {
                 }
             }
         }
+
         for span in &snapshot.spans {
             let input = json_text(&span.payload.input)?;
             let output = json_text(&span.payload.output)?;

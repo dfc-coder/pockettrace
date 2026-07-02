@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     domain::{Payload, Span, StoredTrace},
-    storage::TraceSummary,
+    storage::{TraceFilter, TraceSummary},
 };
 
 pub const APP_CSS: &str = r#":root {
@@ -33,7 +33,7 @@ pub const APP_CSS: &str = r#":root {
   --border-1: 2px solid var(--ink);
   --border-2: 3px solid var(--ink);
 
-  --shadow: 7px 7px 0 var(--line);
+      --shadow: 7px 7px 0 var(--line);
   --shadow-1: 4px 4px 0 var(--ink);
   --shadow-2: 7px 7px 0 var(--ink);
 
@@ -61,8 +61,7 @@ body {
 body.screen {
   margin: 0;
   min-height: 100dvh;
-  height: 100dvh;
-  overflow: hidden;
+  overflow: auto;
   padding: 12px;
   background:
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
@@ -88,7 +87,6 @@ pre:focus-visible {
 
 .app-shell {
   max-width: 1440px;
-  height: 100%;
   margin: 0 auto;
   padding: clamp(12px, 1.25vw, 18px);
   border: var(--border-2);
@@ -102,7 +100,28 @@ pre:focus-visible {
   overflow: hidden;
 }
 
-.home-shell,
+body.screen-home {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.screen-home .app-shell {
+  height: 100%;
+}
+
+.home-shell {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+body.screen-detail {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.screen-detail .app-shell {
+  height: 100%;
+}
+
 .detail-shell {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
@@ -162,8 +181,7 @@ button:hover {
 }
 
 button:active {
-  transform: translate(2px, 2px);
-  box-shadow: 2px 2px 0 var(--ink);
+  background: #ffdada;
 }
 
 .hero-compact,
@@ -198,7 +216,7 @@ button:active {
 .wordmark {
   margin: 0;
   font-family: var(--display);
-  font-size: clamp(4rem, 9.4vw, 8.8rem);
+  font-size: clamp(3.4rem, 8vw, 7rem);
   line-height: 0.76;
   letter-spacing: -0.07em;
   text-transform: uppercase;
@@ -271,7 +289,7 @@ button:active {
 
 .run-console {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
 }
@@ -311,6 +329,58 @@ button:active {
   letter-spacing: 0.08em;
 }
 
+.trace-filter {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) auto auto;
+  gap: var(--s-2);
+  align-items: end;
+  margin-bottom: var(--s-3);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.trace-filter label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.trace-filter input,
+.trace-filter select {
+  min-height: 2.35rem;
+  padding: 0.45rem 0.55rem;
+  border: var(--border-1);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.trace-filter input:focus,
+.trace-filter select:focus {
+  background: #ffffff;
+  box-shadow: 0 0 0 3px var(--cyan);
+}
+
+.trace-filter button,
+.trace-filter .reset-filter {
+  min-height: 2.35rem;
+  padding: 0.45rem 0.7rem;
+}
+
+.reset-filter {
+  align-content: center;
+  border: var(--border-1);
+  background: var(--paper);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+  text-decoration: none;
+}
+
+.reset-filter:hover {
+  background: #ffffff;
+}
+
 .trace-table {
   min-height: 0;
   overflow: auto;
@@ -320,9 +390,18 @@ button:active {
   scrollbar-gutter: stable;
 }
 
+.run-console.is-refreshing .trace-table {
+  opacity: 0.72;
+}
+
+.run-console.is-refreshing .section-kicker::after {
+  content: " sync";
+  color: var(--cyan);
+}
+
 .trace-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 8rem 7rem;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: var(--s-3);
   align-items: center;
   min-height: 3.6rem;
@@ -347,8 +426,11 @@ button:active {
 }
 
 .trace-row:not(.trace-row-head):hover {
-  transform: translate(-1px, -1px);
-  box-shadow: 5px 5px 0 var(--ink);
+  background: #ffffff;
+}
+
+.trace-row:not(.trace-row-head):active {
+  background: #ffe8e8;
 }
 
 .trace-row.status-ok {
@@ -416,8 +498,9 @@ button:active {
 .workbench {
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(20rem, 0.94fr) minmax(22rem, 1.06fr);
+  grid-template-columns: minmax(18rem, 0.9fr) minmax(18rem, 1.1fr);
   gap: var(--s-3);
+  overflow: hidden;
 }
 
 .evidence-panel,
@@ -514,7 +597,7 @@ button:active {
 }
 
 .evidence-card pre {
-  max-height: min(30vh, 17rem);
+  max-height: 18rem;
   padding: 0.95rem 1rem;
   border-top: var(--border-1);
 }
@@ -533,32 +616,9 @@ button:active {
   font-weight: 800;
 }
 
-.toast {
-  position: fixed;
-  right: 12px;
-  bottom: 12px;
-  max-width: 30rem;
-  padding: 0.85rem 1rem;
-  background: var(--acid);
-  border: var(--border-2);
-  box-shadow: var(--shadow-2);
-  font-family: var(--mono);
-  font-weight: 900;
-  z-index: 10;
-}
 
-@media (max-width: 980px) {
-  body.screen {
-    overflow: auto;
-    height: auto;
-    min-height: 100%;
-  }
 
-  .app-shell {
-    height: auto;
-    min-height: calc(100dvh - 24px);
-  }
-
+@media (max-width: 1100px) {
   .workbench {
     grid-template-columns: 1fr;
   }
@@ -579,6 +639,10 @@ button:active {
 }
 
 @media (max-width: 720px) {
+  .trace-filter {
+    grid-template-columns: 1fr;
+  }
+
   .topbar {
     grid-template-columns: 1fr;
   }
@@ -597,31 +661,61 @@ pub const APP_JS: &str = r#"(() => {
   const traces = document.getElementById('traces');
   if (!traces || !window.EventSource) return;
 
-  const refresh = () => fetch('/partials/traces' + window.location.search)
-    .then((response) => response.ok ? response.text() : Promise.reject())
-    .then((html) => { traces.innerHTML = html; })
-    .catch(() => {});
+  const refresh = () => {
+    traces.classList.add('is-refreshing');
+    return fetch('/partials/traces' + window.location.search)
+      .then((response) => response.ok ? response.text() : Promise.reject())
+      .then((html) => { traces.innerHTML = html; })
+      .catch(() => {})
+      .finally(() => { traces.classList.remove('is-refreshing'); });
+  };
 
-  const events = new EventSource('/api/events');
-  events.addEventListener('traces', refresh);
+      let events;
 
-  const shutdown = document.getElementById('shutdown');
-  if (shutdown) shutdown.addEventListener('click', () => {
-    fetch('/api/shutdown', { method: 'POST' })
-      .then(() => { document.body.insertAdjacentHTML('beforeend', '<p class="toast">Local server shutdown requested.</p>'); })
-      .catch(() => {});
-  });
+      const connect = () => {
+        if (events || document.hidden) return;
+        events = new EventSource('/api/events');
+        events.addEventListener('traces', refresh);
+      };
+
+      const disconnect = () => {
+        if (!events) return;
+        events.close();
+        events = undefined;
+      };
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          disconnect();
+        } else {
+          refresh();
+          connect();
+        }
+      });
+
+      connect();
+
 })();
 "#;
 
-pub fn render_index_page(traces: &[TraceSummary], page: usize, has_next: bool) -> String {
+pub fn render_index_page(
+    traces: &[TraceSummary],
+    page: usize,
+    has_next: bool,
+    filter: &TraceFilter,
+) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>PocketTrace</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-home\"><main class=\"app-shell home-shell\"><header class=\"topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Local collector status\"><span>LOCALHOST:4319</span><span>SQLITE/WAL</span><span>LIVE SSE</span><span>Snapshot contract</span></nav><button id=\"shutdown\" type=\"button\">Stop server</button></header><section class=\"hero hero-compact\"><span class=\"eyebrow\">Local trace autopsy</span><h1 class=\"wordmark\">PocketTrace</h1><p class=\"kicker\">Local runs. Raw payloads. Failure evidence. Click a trace to open its autopsy.</p></section><section id=\"traces\" class=\"run-console\">{}</section></main><script src=\"/assets/app.js\" defer></script></body></html>",
-        render_trace_list(traces, page, has_next)
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>PocketTrace</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-home\"><main class=\"app-shell home-shell\"><header class=\"topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Local collector status\"><span>LOCALHOST:4319</span><span>SQLITE/WAL</span><span>LIVE SSE</span><span>Snapshot contract</span></nav></header><section class=\"hero hero-compact\"><span class=\"eyebrow\">Local trace autopsy</span><h1 class=\"wordmark\">PocketTrace</h1><p class=\"kicker\">Local runs. Raw payloads. Failure evidence. Click a trace to open its autopsy.</p></section><section id=\"traces\" class=\"run-console\">{}</section></main><script src=\"/assets/app.js\" defer></script></body></html>",
+        render_trace_list(traces, page, has_next, filter)
     )
 }
 
-pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -> String {
+pub fn render_trace_list(
+    traces: &[TraceSummary],
+    page: usize,
+    has_next: bool,
+    filter: &TraceFilter,
+) -> String {
     let trace_count = traces.len();
     let trace_label = if trace_count == 1 {
         "1 trace".to_string()
@@ -634,16 +728,18 @@ pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -
         html_escape(&trace_label)
     );
 
+    html.push_str(&render_trace_filter(filter));
+
     let pager = if page <= 1 && !has_next {
         String::new()
     } else {
         let prev = if page > 1 {
-            format!("<a href=\"/?page={}\">Previous</a>", page - 1)
+            format!("<a href=\"{}\">Previous</a>", page_url(page - 1, filter))
         } else {
             "<span>Previous</span>".into()
         };
         let next = if has_next {
-            format!("<a href=\"/?page={}\">Next</a>", page + 1)
+            format!("<a href=\"{}\">Next</a>", page_url(page + 1, filter))
         } else {
             "<span>Next</span>".into()
         };
@@ -660,14 +756,15 @@ pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -
         return html;
     }
 
-    html.push_str("<div class=\"trace-table\" role=\"list\" aria-label=\"Captured traces\"><div class=\"trace-row trace-row-head\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span></div>");
+    html.push_str("<div class=\"trace-table\" role=\"list\" aria-label=\"Captured traces\"><div class=\"trace-row trace-row-head\" aria-hidden=\"true\"><span>App</span><span>Trace</span><span>Duration</span><span>Status</span></div>");
 
     for trace in traces {
         let status_class = status_class(&trace.status);
 
         html.push_str(&format!(
-            "<a class=\"trace-row {status_class}\" role=\"listitem\" href=\"/traces/{}\"><span class=\"trace-name\">{}</span><span class=\"metric\">{}ms</span><span class=\"status-pill {status_class}\">{}</span></a>",
+            "<a class=\"trace-row {status_class}\" role=\"listitem\" href=\"/traces/{}\"><span class=\"badge\">{}</span><span class=\"trace-name\">{}</span><span class=\"metric\">{}ms</span><span class=\"status-pill {status_class}\">{}</span></a>",
             html_escape(&trace.id),
+            html_escape(display_app(&trace.app)),
             html_escape(&trace.name),
             trace.duration_ms,
             html_escape(&trace.status)
@@ -679,6 +776,45 @@ pub fn render_trace_list(traces: &[TraceSummary], page: usize, has_next: bool) -
     html
 }
 
+fn render_trace_filter(filter: &TraceFilter) -> String {
+    format!(
+        "<form class=\"trace-filter\" method=\"get\" action=\"/\"><label>Search<input name=\"q\" value=\"{}\" placeholder=\"trace id, app, name, or status\"></label><button type=\"submit\">Search</button><a class=\"reset-filter\" href=\"/\">Reset</a></form>",
+        html_escape(&filter.q)
+    )
+}
+
+fn page_url(page: usize, filter: &TraceFilter) -> String {
+    let mut parts = vec![format!("page={page}")];
+    if !filter.app.is_empty() {
+        parts.push(format!("app={}", url_encode(&filter.app)));
+    }
+    if !filter.q.is_empty() {
+        parts.push(format!("q={}", url_encode(&filter.q)));
+    }
+    if !filter.status.is_empty() {
+        parts.push(format!("status={}", url_encode(&filter.status)));
+    }
+    html_escape(&format!("/?{}", parts.join("&")))
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn display_app(app: &str) -> &str {
+    if app.is_empty() { "local" } else { app }
+}
+
 pub fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     let status_class = status_class(&stored.trace.status);
     let span_label = if stored.spans.len() == 1 {
@@ -688,9 +824,10 @@ pub fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     };
 
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-detail\"><main class=\"app-shell detail-shell\"><header class=\"topbar detail-topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Trace navigation\"><a href=\"/\">Run buffer</a><span>Trace autopsy</span></nav></header><section class=\"report-head\"><span class=\"eyebrow\">Autopsy report</span><h1 class=\"trace-title\">{}</h1><div class=\"trace-summary report-metrics\"><span class=\"badge metric-badge\">{}ms</span><span class=\"badge metric-badge\">{}</span><span class=\"badge status-badge status-pill {status_class}\">{}</span></div></section><section class=\"workbench\">",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-detail\"><main class=\"app-shell detail-shell\"><header class=\"topbar detail-topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Trace navigation\"><a href=\"/\">Run buffer</a><span>Trace autopsy</span></nav></header><section class=\"report-head\"><span class=\"eyebrow\">Autopsy report</span><h1 class=\"trace-title\">{}</h1><div class=\"trace-summary report-metrics\"><span class=\"badge metric-badge\">{}</span><span class=\"badge metric-badge\">{}ms</span><span class=\"badge metric-badge\">{}</span><span class=\"badge status-badge status-pill {status_class}\">{}</span></div></section><section class=\"workbench\">",
         html_escape(&stored.trace.id),
         html_escape(&stored.trace.name),
+        html_escape(display_app(&stored.trace.app)),
         stored.trace.duration_ms,
         html_escape(&span_label),
         html_escape(&stored.trace.status)
@@ -706,8 +843,8 @@ pub fn render_trace_page(stored: &StoredTrace) -> Result<String> {
 
 fn render_payload_sections(html: &mut String, payload: &Payload) -> Result<()> {
     html.push_str(
-        "<section class=\"evidence-panel panel\" aria-labelledby=\"evidence-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Evidence</span><h2 id=\"evidence-title\">Payload evidence</h2></div></div><div class=\"evidence-stack\">",
-    );
+"<section class=\"evidence-panel panel\" aria-labelledby=\"evidence-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Evidence</span><h2 id=\"evidence-title\">Payload evidence</h2></div></div><div class=\"evidence-stack\">",
+);
 
     let ordered_sections = [
         ("Error", &payload.error),
@@ -716,22 +853,11 @@ fn render_payload_sections(html: &mut String, payload: &Payload) -> Result<()> {
         ("Attributes", &payload.attributes),
     ];
 
-    let has_error = payload.error.is_some();
-    let mut opened_non_error = false;
     let mut rendered_any = false;
 
     for (title, value) in ordered_sections {
         if let Some(value) = value {
-            let open = if title == "Error" {
-                true
-            } else if !has_error && !opened_non_error {
-                opened_non_error = true;
-                true
-            } else {
-                false
-            };
-
-            render_json_section(html, title, value, open)?;
+            render_json_section(html, title, value, !rendered_any)?;
             rendered_any = true;
         }
     }
@@ -750,7 +876,7 @@ fn render_json_section(html: &mut String, title: &str, value: &Value, open: bool
     let open_attr = if open { " open" } else { "" };
 
     html.push_str(&format!(
-        "<details class=\"evidence-card {payload_class}\" name=\"evidence\"{open_attr}><summary><h2>{}</h2></summary><pre tabindex=\"0\" aria-label=\"{} JSON\">{}</pre></details>",
+        "<details class=\"evidence-card {payload_class}\"{open_attr}><summary><h2>{}</h2></summary><pre tabindex=\"0\" aria-label=\"{} JSON\">{}</pre></details>",
         html_escape(title),
         html_escape(title),
         html_escape(&json)

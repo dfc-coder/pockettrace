@@ -1,0 +1,191 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+
+use crate::{
+    config,
+    domain::{Snapshot, validate_snapshot},
+    storage::{SqliteStore, TraceFilter},
+};
+
+pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let (version_requested, db_path, args) = parse_global_flags(args, config::db_path())?;
+    if version_requested {
+        println!("pockettrace {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    run_with_db_path(args, &db_path)
+}
+
+pub fn run_with_db_path(args: impl Iterator<Item = String>, db_path: &Path) -> Result<()> {
+    let mut args = args.skip(1);
+    match args.next().as_deref() {
+        None | Some("serve") => {
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            crate::http::serve(db_path)
+        }
+        Some("help") | Some("--help") | Some("-h") => {
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            print!("{}", usage_text());
+            Ok(())
+        }
+        Some("list") => {
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            print!("{}", list_text(db_path, &TraceFilter::default())?);
+            Ok(())
+        }
+        Some("search") => {
+            let Some(query) = args.next() else {
+                bail!("usage: pockettrace help");
+            };
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            print!(
+                "{}",
+                list_text(
+                    db_path,
+                    &TraceFilter {
+                        q: query,
+                        ..TraceFilter::default()
+                    },
+                )?
+            );
+            Ok(())
+        }
+        Some("export") => {
+            let Some(trace_id) = args.next() else {
+                bail!("usage: pockettrace help");
+            };
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            match export_markdown(db_path, &trace_id) {
+                Ok(text) => {
+                    print!("{}", text);
+                    Ok(())
+                }
+                Err(err) => Err(err.context("see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")),
+            }
+        }
+        Some("ingest") => {
+            let Some(path) = args.next() else {
+                bail!("usage: pockettrace help");
+            };
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            ingest_file(db_path, Path::new(&path))?;
+            println!("ingested snapshot from {path}");
+            Ok(())
+        }
+        Some("validate") => {
+            let Some(path) = args.next() else {
+                bail!("usage: pockettrace help");
+            };
+            if args.next().is_some() {
+                bail!("usage: pockettrace help");
+            }
+            validate_file(Path::new(&path))?;
+            println!("validated snapshot {path}");
+            Ok(())
+        }
+        _ => bail!("usage: pockettrace help"),
+    }
+}
+
+fn parse_global_flags(
+    args: impl Iterator<Item = String>,
+    default_db_path: &Path,
+) -> Result<(bool, PathBuf, std::vec::IntoIter<String>)> {
+    let mut args: Vec<String> = args.collect();
+    let mut db_path = default_db_path.to_path_buf();
+    let mut version_requested = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db-path" => {
+                let Some(path) = args.get(i + 1) else {
+                    bail!("usage: pockettrace help");
+                };
+                db_path = PathBuf::from(path);
+                args.drain(i..=i + 1);
+            }
+            "--version" | "-V" => {
+                version_requested = true;
+                args.remove(i);
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Ok((version_requested, db_path, args.into_iter()))
+}
+
+pub fn usage_text() -> String {
+    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|ingest <file>|validate <file>]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n"
+        .to_string()
+}
+
+pub fn list_text(db_path: &Path, filter: &TraceFilter) -> Result<String> {
+    let store = SqliteStore::open(db_path)?;
+    let traces = store.list_traces(50, 0, filter)?;
+    let mut out = String::new();
+    for trace in traces {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}ms\t{}\n",
+            trace.id, trace.app, trace.status, trace.duration_ms, trace.name
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("no traces\n");
+    }
+    Ok(out)
+}
+
+pub fn export_markdown(db_path: &Path, trace_id: &str) -> Result<String> {
+    let store = SqliteStore::open(db_path)?;
+    let Some(trace) = store.load_trace(trace_id)? else {
+        bail!("trace not found: {trace_id}; try pockettrace list or pockettrace search <query>");
+    };
+    Ok(crate::export::trace_markdown(&trace))
+}
+
+pub fn ingest_file(db_path: &Path, path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| {
+        format!(
+            "read snapshot file {}; see docs/TROUBLESHOOTING.md",
+            path.display()
+        )
+    })?;
+    let snapshot: Snapshot = serde_json::from_str(&text)
+        .context("parse snapshot json; see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")?;
+    validate_snapshot(&snapshot).context("validate snapshot; see docs/CONTRACTS.md")?;
+    let mut store = SqliteStore::open_or_create(db_path)?;
+    store.import_snapshot(&snapshot)?;
+    eprintln!("ingest accepted: {}", path.display());
+    Ok(())
+}
+
+pub fn validate_file(path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| {
+        format!(
+            "read snapshot file {}; see docs/TROUBLESHOOTING.md",
+            path.display()
+        )
+    })?;
+    let snapshot: Snapshot = serde_json::from_str(&text)
+        .context("parse snapshot json; see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")?;
+    validate_snapshot(&snapshot).context("validate snapshot; see docs/CONTRACTS.md")?;
+    Ok(())
+}
