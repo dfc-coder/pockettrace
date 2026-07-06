@@ -3,13 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     config,
-    domain::{validate_snapshot, Snapshot},
+    domain::{Snapshot, validate_snapshot},
+    render::render_trace_tree_text,
     storage::{SqliteStore, TraceFilter},
-    tree_text::render_trace_tree_text,
 };
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {

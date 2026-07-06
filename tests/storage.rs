@@ -1,0 +1,338 @@
+mod support;
+
+use anyhow::Result;
+use pockettrace::{
+    domain::{Payload, Snapshot, Span, Trace, validate_snapshot},
+    storage::{SqliteStore, TraceFilter},
+};
+
+use support::{MULTI_RUN_JSON, count_rows, snapshot_json, temp_db};
+
+#[test]
+fn execution_tree_construction_uses_parent_links() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    store.import_snapshot(&snapshot)?;
+    let tree = store.load_execution_tree("trace_2")?.unwrap();
+    assert_eq!(tree.roots.len(), 3);
+    let agent_step = tree
+        .roots
+        .iter()
+        .find(|node| node.run.id == "span_5")
+        .unwrap();
+    assert_eq!(agent_step.children.len(), 1);
+    assert_eq!(agent_step.children[0].run.id, "span_6");
+    Ok(())
+}
+
+#[test]
+fn import_snapshot_is_idempotent() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&snapshot)?;
+    store.import_snapshot(&snapshot)?;
+    assert_eq!(count_rows(&db_path, "traces")?, 2);
+    assert_eq!(count_rows(&db_path, "spans")?, 7);
+    Ok(())
+}
+
+#[test]
+fn missing_parent_rejection_prevents_partial_import() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let bad = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_missing_parent".into(),
+            app: String::new(),
+            name: "missing parent".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![Span {
+            id: "child".into(),
+            trace_id: "trace_missing_parent".into(),
+            parent_span_id: Some("does_not_exist".into()),
+            name: "child".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload::default(),
+        }],
+    };
+    assert!(store.import_snapshot(&bad).is_err());
+    assert_eq!(count_rows(&db_path, "traces")?, 0);
+    assert_eq!(count_rows(&db_path, "spans")?, 0);
+    Ok(())
+}
+
+#[test]
+fn replay_with_changed_status_does_not_overwrite_failed_trace() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let failed = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_replay".into(),
+            app: String::new(),
+            name: "same execution".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    };
+    let ok_replay = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_replay".into(),
+            app: String::new(),
+            name: "same execution".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    };
+    store.import_snapshot(&failed)?;
+    assert!(store.import_snapshot(&ok_replay).is_err());
+    assert_eq!(
+        store.load_trace("trace_replay")?.unwrap().trace.status,
+        "failed"
+    );
+    Ok(())
+}
+
+#[test]
+fn open_adds_missing_columns_to_existing_databases() -> Result<()> {
+    let db_path = temp_db();
+    let db = rusqlite::Connection::open(&db_path)?;
+    db.execute_batch(
+        "CREATE TABLE traces (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL
+        );
+        CREATE TABLE spans (
+            id TEXT PRIMARY KEY,
+            trace_id TEXT NOT NULL REFERENCES traces(id),
+            parent_span_id TEXT REFERENCES spans(id),
+            name TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL
+        );",
+    )?;
+    drop(db);
+
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_api".into(),
+            app: "api".into(),
+            name: "request".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    };
+    let mut store = SqliteStore::open(&db_path)?;
+    store.import_snapshot(&snapshot)?;
+    let traces = store.list_traces(
+        50,
+        0,
+        &TraceFilter {
+            app: "api".into(),
+            q: String::new(),
+            status: String::new(),
+        },
+    )?;
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].app, "api");
+    Ok(())
+}
+
+#[test]
+fn sqlite_config_and_atomic_failure_hold() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let db = rusqlite::Connection::open(&db_path)?;
+    assert_eq!(
+        db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?,
+        "wal"
+    );
+    assert_eq!(
+        db.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))?,
+        5000
+    );
+    let good: Snapshot = serde_json::from_str(&snapshot_json(1))?;
+    store.import_snapshot(&good)?;
+    let bad = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_2".into(),
+            app: String::new(),
+            name: "two".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![Span {
+            id: "span_1_root".into(),
+            trace_id: "trace_2".into(),
+            parent_span_id: None,
+            name: "collides".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+    };
+    assert!(store.import_snapshot(&bad).is_err());
+    assert_eq!(count_rows(&db_path, "traces")?, 1);
+    Ok(())
+}
+
+#[test]
+fn import_is_atomic() -> Result<()> {
+    let db_path = temp_db();
+    let existing = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_1".into(),
+            app: String::new(),
+            name: "one".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![Span {
+            id: "span_1".into(),
+            trace_id: "trace_1".into(),
+            parent_span_id: None,
+            name: "root".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+    };
+    let colliding_import = Snapshot {
+        schema_version: 1,
+        traces: vec![
+            Trace {
+                id: "trace_2".into(),
+                app: String::new(),
+                name: "two".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "trace_3".into(),
+                app: String::new(),
+                name: "three".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+        ],
+        spans: vec![Span {
+            id: "span_1".into(),
+            trace_id: "trace_2".into(),
+            parent_span_id: None,
+            name: "collides".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+    };
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&existing)?;
+    assert!(store.import_snapshot(&colliding_import).is_err());
+    assert_eq!(count_rows(&db_path, "traces")?, 1);
+    Ok(())
+}
+
+#[test]
+fn rejects_parent_from_another_trace() {
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![
+            Trace {
+                id: "trace_1".into(),
+                app: String::new(),
+                name: "one".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "trace_2".into(),
+                app: String::new(),
+                name: "two".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+        ],
+        spans: vec![
+            Span {
+                id: "span_1".into(),
+                trace_id: "trace_1".into(),
+                parent_span_id: None,
+                name: "root".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Span {
+                id: "span_2".into(),
+                trace_id: "trace_2".into(),
+                parent_span_id: Some("span_1".into()),
+                name: "bad".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+        ],
+    };
+    assert!(validate_snapshot(&snapshot).is_err());
+}
+
+#[test]
+fn cli_quickstart_works_end_to_end() -> Result<()> {
+    let db_path = temp_db();
+    let snapshot_path = std::env::temp_dir().join(format!(
+        "pockettrace-snapshot-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&snapshot_path, include_str!("../examples/traces.json"))?;
+
+    pockettrace::cli::ingest_file(&db_path, &snapshot_path)?;
+
+    let listed = pockettrace::cli::list_text(&db_path, &TraceFilter::default())?;
+    assert!(listed.contains("trace_backend_write"));
+
+    let found = pockettrace::cli::list_text(
+        &db_path,
+        &TraceFilter {
+            q: "permission".into(),
+            ..TraceFilter::default()
+        },
+    )?;
+    assert!(found.contains("trace_backend_write"));
+    assert!(!found.contains("trace_bash_rename"));
+
+    let markdown = pockettrace::cli::export_markdown(&db_path, "trace_backend_write")?;
+    assert!(markdown.contains("# backend.write-user-cache"));
+    assert!(markdown.contains("Trace ID: `trace_backend_write`"));
+    assert!(markdown.contains("permission denied"));
+    assert!(pockettrace::cli::usage_text().contains("ingest <file>"));
+    assert!(pockettrace::cli::usage_text().contains("export <trace-id>"));
+    Ok(())
+}

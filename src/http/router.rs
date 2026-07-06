@@ -20,7 +20,7 @@ use super::{
 
 const TRACE_PAGE_SIZE: usize = 50;
 
-pub fn handle_connection(
+pub(crate) fn handle_connection(
     mut stream: std::net::TcpStream,
     db_path: &Path,
     shutdown: &Arc<AtomicBool>,
@@ -264,7 +264,7 @@ fn url_decode(value: &str) -> String {
     out
 }
 
-pub fn import_snapshot_body_at(body: &[u8], db_path: &Path) -> Result<()> {
+pub(crate) fn import_snapshot_body_at(body: &[u8], db_path: &Path) -> Result<()> {
     let snapshot: Snapshot = serde_json::from_slice(body)?;
     validate_snapshot(&snapshot)?;
     let mut store = SqliteStore::open_or_create(db_path)?;

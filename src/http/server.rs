@@ -1,6 +1,6 @@
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use anyhow::Result;
 

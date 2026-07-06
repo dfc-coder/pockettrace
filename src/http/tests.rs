@@ -1,0 +1,316 @@
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+
+use anyhow::Result;
+
+use crate::{
+    config,
+    domain::{Payload, Snapshot, Trace},
+    storage::SqliteStore,
+    testing::{
+        count_rows, get, http_request, post_snapshot, read_until, snapshot_json, start_test_server,
+    },
+};
+
+#[test]
+fn http_body_imports_snapshot() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let body = include_str!("../../examples/multi_run.json");
+    assert!(post_snapshot(addr, body).starts_with("HTTP/1.1 200 OK"));
+    let store = SqliteStore::open(&db_path)?;
+    assert!(store.load_trace("trace_2")?.is_some());
+    Ok(())
+}
+
+#[test]
+fn trace_filters_decode_query_values() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_filter".into(),
+            app: "api&worker".into(),
+            name: "agent&run=one+two".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    })?;
+    let response = get(
+        addr,
+        "/?app=api%26worker&q=agent%26run%3Done%2Btwo&status=ok",
+    );
+    assert!(response.contains("api&amp;worker"));
+    assert!(response.contains("agent&amp;run=one+two"));
+    assert!(!response.contains("No traces captured."));
+    Ok(())
+}
+
+#[test]
+fn server_handles_concurrent_posts_and_gets() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(1000)).starts_with("HTTP/1.1 200 OK"));
+    let handles = (0..20)
+        .map(|id| {
+            std::thread::spawn(move || {
+                assert!(post_snapshot(addr, &snapshot_json(id)).starts_with("HTTP/1.1 200 OK"))
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(get(addr, "/").starts_with("HTTP/1.1 200 OK"));
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert!(get(addr, "/traces/trace_1").starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(count_rows(&db_path, "traces")?, 21);
+    assert_eq!(count_rows(&db_path, "spans")?, 42);
+    let db = rusqlite::Connection::open(&db_path)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM spans child JOIN spans parent ON child.parent_span_id = parent.id WHERE child.trace_id != parent.trace_id",
+            [],
+            |row| row.get::<_, u64>(0),
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn server_keeps_valid_posts_when_invalid_posts_arrive() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let handles = (0..10)
+        .map(|id| {
+            std::thread::spawn(move || {
+                if id % 2 == 0 {
+                    let response = post_snapshot(addr, &snapshot_json(id));
+                    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+                } else {
+                    assert!(
+                        post_snapshot(addr, "{bad json").starts_with("HTTP/1.1 400 Bad Request")
+                    );
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(count_rows(&db_path, "traces")?, 5);
+    Ok(())
+}
+
+#[test]
+fn security_controls_return_controlled_responses() {
+    let (addr, _) = start_test_server();
+    assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n").starts_with("HTTP/1.1 413 Payload Too Large"));
+    assert!(
+        http_request(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nX-Fill: {}\r\n\r\n",
+                "a".repeat(config::MAX_HEADER_BYTES)
+            )
+        )
+        .starts_with("HTTP/1.1 400 Bad Request")
+    );
+    let unsupported = http_request(
+        addr,
+        "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(unsupported.starts_with("HTTP/1.1 415 Unsupported Media Type"));
+    assert!(unsupported.contains("unsupported media type"));
+    assert!(
+        http_request(
+            addr,
+            "POST /unknown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 405 Method Not Allowed")
+    );
+    assert!(
+        http_request(addr, "GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n")
+            .starts_with("HTTP/1.1 403 Forbidden")
+    );
+    assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nOrigin: http://evil.test\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").starts_with("HTTP/1.1 403 Forbidden"));
+    let malformed = post_snapshot(addr, "{bad json");
+    assert!(malformed.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(!malformed.contains(".pockettrace"));
+    assert!(!malformed.contains("panicked"));
+    assert!(!malformed.contains("backtrace"));
+}
+
+#[test]
+fn http_parser_rejects_ambiguous_or_malformed_requests() {
+    let (addr, _) = start_test_server();
+    let oversized_path = format!(
+        "GET /{} HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n",
+        "x".repeat(config::MAX_PATH_LEN)
+    );
+    let cases = [
+        ("missing version", "GET /\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+        ("unsupported version", "GET / HTTP/1.0\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+        ("extra request parts", "GET / HTTP/1.1 extra\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+        ("invalid method", "get / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n".to_string()),
+        ("malformed header", "GET / HTTP/1.1\r\nBadHeader\r\n\r\n".to_string()),
+        ("empty header name", "GET / HTTP/1.1\r\n: bad\r\n\r\n".to_string()),
+        ("missing content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\n\r\n{}".to_string()),
+        ("invalid content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: nope\r\n\r\n{}".to_string()),
+        ("duplicate content length", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}".to_string()),
+        ("transfer encoding", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}".to_string()),
+        ("incomplete body", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{}".to_string()),
+        ("oversized path", oversized_path),
+    ];
+    for (label, request) in cases {
+        assert!(
+            http_request(addr, &request).starts_with("HTTP/1.1 400 Bad Request"),
+            "{label} should be 400"
+        );
+    }
+}
+
+#[test]
+fn closed_connections_before_complete_headers_get_no_response() {
+    let (addr, _) = start_test_server();
+    for bytes in [
+        b"".as_slice(),
+        b"GET /".as_slice(),
+        b"GET / HTTP/1.1\r\n".as_slice(),
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1".as_slice(),
+    ] {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(bytes).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(
+            response.is_empty(),
+            "closed connection got response: {response:?}"
+        );
+    }
+}
+
+#[test]
+fn client_disconnect_during_response_is_ignored() {
+    let (addr, _) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .write_all(b"GET /traces/trace_1 HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+        .unwrap();
+    drop(stream);
+    assert!(get(addr, "/").starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn invalid_snapshot_http_errors_are_generic() {
+    let (addr, _) = start_test_server();
+    let response = post_snapshot(
+        addr,
+        r#"{"traces":[],"spans":[{"id":"span","trace_id":"missing","parent_span_id":null,"name":"a","duration_ms":1,"status":"ok"}]}"#,
+    );
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    for forbidden in [
+        ".pockettrace",
+        "SQL",
+        "rusqlite",
+        "panicked",
+        "backtrace",
+        "src/",
+        "http::",
+        "storage::",
+    ] {
+        assert!(
+            !response.contains(forbidden),
+            "leaked {forbidden}: {response}"
+        );
+    }
+}
+
+#[test]
+fn html_responses_include_security_headers() {
+    let (addr, _) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
+    let response = get(addr, "/traces/trace_1");
+    assert!(response.contains("X-Content-Type-Options: nosniff"));
+    assert!(response.contains("Referrer-Policy: no-referrer"));
+    assert!(response.contains("Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'"));
+    assert!(response.contains("Content-Type: text/html; charset=utf-8"));
+}
+
+#[test]
+fn index_page_has_local_reactive_asset_and_partial() {
+    let (addr, _) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
+    let index = get(addr, "/");
+    assert!(index.contains("<link rel=\"stylesheet\" href=\"/assets/app.css\">"));
+    assert!(index.contains("Local trace autopsy"));
+    assert!(index.contains("Local runs. Raw payloads. Failure evidence."));
+    assert!(!index.contains("id=\"shutdown\""));
+    assert!(index.contains("<section id=\"traces\" class=\"run-console\">"));
+    assert!(index.contains("<script src=\"/assets/app.js\" defer></script>"));
+    let css = get(addr, "/assets/app.css");
+    assert!(css.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(css.contains("--display: Impact"));
+    assert!(css.contains("--shadow: 7px 7px 0 var(--line)"));
+    assert!(css.contains(".trace-row.status-failed"));
+    let app = get(addr, "/assets/app.js");
+    assert!(app.contains("new EventSource('/api/events')"));
+    assert!(app.contains("visibilitychange"));
+    assert!(!app.contains("/api/shutdown"));
+    let partial = get(addr, "/partials/traces");
+    assert!(partial.contains("/traces/trace_1"));
+    assert!(partial.contains("trace-row status-ok"));
+}
+
+#[test]
+fn health_endpoint_reports_local_liveness_without_sensitive_data() {
+    let (addr, _) = start_test_server();
+    let response = get(addr, "/health");
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    assert!(response.contains("ok\n"));
+    assert!(!response.contains(".pockettrace"));
+    assert!(!response.contains("trace_"));
+}
+
+#[test]
+fn shutdown_endpoint_stops_server() {
+    let (addr, _) = start_test_server();
+    let response = http_request(
+        addr,
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn snapshot_import_notifies_sse_clients() {
+    let (addr, _) = start_test_server();
+    let mut events = TcpStream::connect(addr).unwrap();
+    events
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    events
+        .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+        .unwrap();
+    assert!(read_until(&mut events, "text/event-stream").contains("HTTP/1.1 200 OK"));
+
+    assert!(post_snapshot(addr, &snapshot_json(77)).starts_with("HTTP/1.1 200 OK"));
+    let event = read_until(&mut events, "data: updated");
+    assert!(
+        event.contains("event: traces"),
+        "missing traces event: {event:?}"
+    );
+}
+
+#[test]
+fn slow_request_does_not_block_all_workers() {
+    let (addr, _) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(1000)).starts_with("HTTP/1.1 200 OK"));
+    let mut slow = TcpStream::connect(addr).unwrap();
+    slow.write_all(b"POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 2\r\n").unwrap();
+    assert!(get(addr, "/").starts_with("HTTP/1.1 200 OK"));
+}
