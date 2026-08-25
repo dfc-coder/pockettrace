@@ -1,5 +1,5 @@
 use std::env;
-use std::net::{IpAddr, TcpListener};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -17,9 +17,7 @@ pub fn serve(db_path: &Path) -> Result<()> {
     eprintln!("pockettrace {}", env!("CARGO_PKG_VERSION"));
     eprintln!("bind address: {bind_address}");
     eprintln!("local url: http://127.0.0.1:4319");
-    if !matches!(bind_address.ip(), IpAddr::V4(ip) if ip.is_loopback())
-        && !matches!(bind_address.ip(), IpAddr::V6(ip) if ip.is_loopback())
-    {
+    if !bind_address.ip().is_loopback() {
         eprintln!(
             "warning: PocketTrace is bound beyond loopback; use only on a trusted local development network"
         );
