@@ -1,5 +1,7 @@
 # PocketTrace
 
+![Trace, span, and snapshot cards tucked into a pocket](assets/pockettrace-banner.webp)
+
 PocketTrace is a local-first, single-binary trace inspector for debugging
 application runs. It reads trace files, ingests run snapshots, normalizes them
 into execution trees, stores them in SQLite, and serves a small local UI.
@@ -27,6 +29,8 @@ certified OWASP-compliant product.
 - Not intended for public internet exposure.
 
 ## Quickstart
+
+For the Linux x86-64 beta package, see the [binary quickstart and feedback guide](docs/BETA.md).
 
 For a step-by-step developer guide, see `docs/GETTING_STARTED.md`.
 
@@ -148,7 +152,7 @@ Current limits are intentionally small and local-first:
 | Limit | Value |
 | --- | ---: |
 | Max HTTP body | 1 MiB |
-| Max HTTP headers | 16 KiB |
+| Max request line and HTTP headers | 16 KiB total |
 | Max path length | 2048 bytes |
 | Max traces per snapshot | 100 |
 | Max spans per snapshot | 5000 |
@@ -159,6 +163,8 @@ Current limits are intentionally small and local-first:
 | Worker count | 8 |
 | Queue capacity | 64 |
 | Socket read/write timeout | 5 seconds |
+| Total request-read deadline | 15 seconds |
+| Live SSE connections | 2 |
 | SQLite busy timeout | 5000 ms |
 
 ## HTTP API
@@ -199,14 +205,21 @@ PocketTrace is local-first. The default server listens only on loopback:
 127.0.0.1:4319
 ```
 
+Set `POCKETTRACE_BIND` to choose another loopback IPv4 or IPv6 address and port,
+for example `127.0.0.1:5432` or `[::1]:5432`. Wildcard and all other
+non-loopback addresses are rejected before the listener or database opens.
+
 The HTTP boundary enforces:
 
-- Host allowlist: `localhost:4319`, `127.0.0.1:4319`.
-- Origin allowlist when `Origin` is present: `http://localhost:4319`,
-  `http://127.0.0.1:4319`.
+- Host and Origin allowlists accept the configured loopback address/port, plus
+  the existing `localhost:4319` and `127.0.0.1:4319` aliases.
 - Missing `Origin` is allowed for curl and local instrumentation clients.
-- Request/header/body/path limits.
+- Request-line and header limits, a 15-second total request-read deadline, a
+  1 MiB body limit, and a path limit.
 - Strict request-line/header/Content-Length parsing.
+- At most 2 live SSE connections, leaving 6 of 8 workers for ordinary requests,
+  and at most one queued refresh notification per SSE connection.
+- Span trees have a maximum root-to-leaf depth of 128.
 - Bounded worker pool with fail-closed `503 Service Unavailable` on saturation.
 - Generic client-facing error bodies.
 
@@ -226,6 +239,19 @@ inline styles, or remote assets.
 ## Persistence
 
 PocketTrace stores data in `.pockettrace/pockettrace.db`.
+
+On Unix, a fresh default `.pockettrace` directory is created with mode `0700`
+and a new default database with mode `0600`, without changing process umask.
+Existing files and custom database paths are not chmodded. The default path
+rejects symlinks and, on Unix, directories or database files writable by group
+or others. Use a working directory you control. Other platforms use platform defaults.
+
+For an existing database, stop PocketTrace and any other SQLite writers first.
+Back up using SQLite's backup API or a quiescent checkpointed copy; never drop
+an active WAL file. On Unix, check ownership and permissions of the directory,
+DB and any remaining `-wal`/`-shm` files. Keep the directory at `0700` and the
+files at `0600` when they are owned by you. Check the same permissions for
+custom `--db-path` installations.
 
 SQLite is configured with:
 
@@ -307,3 +333,8 @@ Use the exported Markdown as a CI artifact only when the payload is safe to shar
 - Document release evidence in CI.
 - Promote the JS example to an npm package only when the API contract is stable.
 - Add lifecycle/events only when real running-trace visibility is needed.
+
+## License
+
+PocketTrace is licensed under the [MIT License](LICENSE). Third-party dependencies
+retain their own licenses.

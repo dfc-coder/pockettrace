@@ -9,7 +9,12 @@ use super::SqliteStore;
 impl SqliteStore {
     pub fn import_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
         validate_snapshot(snapshot)?;
+        self.import_validated_snapshot(snapshot)
+    }
+
+    pub(crate) fn import_validated_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
         let tx = self.db.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
         for trace in &snapshot.traces {
             let input = json_text(&trace.payload.input)?;
             let output = json_text(&trace.payload.output)?;

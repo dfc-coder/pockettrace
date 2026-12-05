@@ -9,6 +9,7 @@ use crate::config::{
 use super::{Payload, Snapshot, Span, Trace};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+const MAX_SPAN_DEPTH: usize = 128;
 
 pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
     if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
@@ -27,7 +28,8 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
     validate_span_fields(&snapshot.spans)?;
     let trace_ids = validate_trace_ids(&snapshot.traces)?;
     let span_trace_ids = validate_span_ids_and_trace_refs(&snapshot.spans, &trace_ids)?;
-    validate_parent_span_refs(&snapshot.spans, &span_trace_ids)
+    validate_parent_span_refs(&snapshot.spans, &span_trace_ids)?;
+    validate_span_hierarchy(&snapshot.spans)
 }
 
 fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
@@ -115,6 +117,40 @@ fn validate_span_ids_and_trace_refs<'a>(
         span_trace_ids.insert(span.id.as_str(), span.trace_id.as_str());
     }
     Ok(span_trace_ids)
+}
+
+fn validate_span_hierarchy(spans: &[Span]) -> Result<()> {
+    let parents: HashMap<&str, Option<&str>> = spans
+        .iter()
+        .map(|span| (span.id.as_str(), span.parent_span_id.as_deref()))
+        .collect();
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    let mut path = Vec::new();
+    let mut active = HashSet::new();
+
+    for span in spans {
+        let mut current = Some(span.id.as_str());
+        let mut depth = loop {
+            let Some(id) = current else { break 0 };
+            if let Some(&depth) = depths.get(id) {
+                break depth;
+            }
+            if !active.insert(id) {
+                bail!("span parent references contain a cycle");
+            }
+            path.push(id);
+            current = parents[id];
+        };
+        for id in path.drain(..).rev() {
+            active.remove(id);
+            depth += 1;
+            if depth > MAX_SPAN_DEPTH {
+                bail!("span tree depth exceeds max {MAX_SPAN_DEPTH}");
+            }
+            depths.insert(id, depth);
+        }
+    }
+    Ok(())
 }
 
 fn validate_parent_span_refs(spans: &[Span], span_trace_ids: &HashMap<&str, &str>) -> Result<()> {

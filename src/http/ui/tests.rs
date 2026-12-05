@@ -81,6 +81,41 @@ fn ui_pages_render_payload_sections() -> Result<()> {
 }
 
 #[test]
+fn ui_renders_and_escapes_span_payloads() -> Result<()> {
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_span_payload".into(),
+            app: String::new(),
+            name: "run".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![crate::domain::Span {
+            id: "span_error".into(),
+            trace_id: "trace_span_payload".into(),
+            parent_span_id: None,
+            name: "<parse>".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload {
+                error: Some(serde_json::json!({ "message": "trace parsing failed" })),
+                ..Payload::default()
+            },
+        }],
+    };
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    store.import_snapshot(&snapshot)?;
+    let page = render_trace_page(&store.load_trace("trace_span_payload")?.unwrap())?;
+    assert!(page.contains("/ Span evidence"));
+    assert!(page.contains("&lt;parse&gt;"));
+    assert!(page.contains("trace parsing failed"));
+    assert!(!page.contains("<parse>"));
+    Ok(())
+}
+
+#[test]
 fn ui_escapes_payload_html() -> Result<()> {
     let snapshot = Snapshot {
         schema_version: 1,

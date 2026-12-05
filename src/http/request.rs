@@ -1,7 +1,10 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::TcpStream;
+use std::time::Instant;
 
-use crate::config::{HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_PATH_LEN};
+use crate::config::{
+    HTTP_REQUEST_TIMEOUT, HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_PATH_LEN,
+};
 
 pub struct HttpRequest {
     pub method: String,
@@ -37,24 +40,16 @@ impl HttpRequest {
 }
 
 pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError> {
-    stream.set_read_timeout(Some(HTTP_TIMEOUT))?;
     stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
 
+    let deadline = Instant::now() + HTTP_REQUEST_TIMEOUT;
     let mut reader = BufReader::new(stream);
-    let mut first = String::new();
-    match reader.read_line(&mut first) {
-        Ok(0) => return Err(RequestError::Closed),
-        Ok(_) => {}
-        Err(err) if is_interrupted_client_read(&err) => return Err(RequestError::Closed),
-        Err(_) => return Err(RequestError::Bad("header read interrupted")),
-    }
-    if first.len() > MAX_HEADER_BYTES {
-        return Err(RequestError::Bad("request line too large"));
-    }
-    if !first.ends_with('\n') {
-        return Err(RequestError::Closed);
-    }
-
+    let first = read_http_line(
+        &mut reader,
+        MAX_HEADER_BYTES,
+        "request line too large",
+        deadline,
+    )?;
     let mut parts = first.split_whitespace();
     let method = parts
         .next()
@@ -83,22 +78,9 @@ pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError>
     let mut header_bytes = first.len();
     let mut headers = Vec::new();
     loop {
-        let mut line = String::new();
-        let read = match reader.read_line(&mut line) {
-            Ok(read) => read,
-            Err(err) if is_interrupted_client_read(&err) => return Err(RequestError::Closed),
-            Err(_) => return Err(RequestError::Bad("header read interrupted")),
-        };
-        if read == 0 {
-            return Err(RequestError::Closed);
-        }
-        header_bytes += read;
-        if header_bytes > MAX_HEADER_BYTES {
-            return Err(RequestError::Bad("headers too large"));
-        }
-        if !line.ends_with('\n') {
-            return Err(RequestError::Closed);
-        }
+        let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
+        let line = read_http_line(&mut reader, remaining, "headers too large", deadline)?;
+        header_bytes += line.len();
         if line == "\r\n" || line == "\n" {
             break;
         }
@@ -139,21 +121,68 @@ pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError>
         return Err(RequestError::PayloadTooLarge);
     }
     let mut body = vec![0; content_length];
-    if content_length > 0 {
-        reader.read_exact(&mut body).map_err(|err| {
-            if is_interrupted_client_read(&err) {
-                RequestError::Closed
-            } else {
-                RequestError::Bad("incomplete body")
-            }
-        })?;
-    }
+    read_body_until(&mut reader, &mut body, deadline)?;
     Ok(HttpRequest {
         method,
         path,
         headers,
         body,
     })
+}
+
+fn read_http_line(
+    reader: &mut BufReader<&mut TcpStream>,
+    max_bytes: usize,
+    too_large: &'static str,
+    deadline: Instant,
+) -> Result<String, RequestError> {
+    let mut line = Vec::new();
+    loop {
+        set_read_timeout(reader.get_mut(), deadline)?;
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Err(RequestError::Closed);
+        }
+        let length = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(length) > max_bytes {
+            return Err(RequestError::Bad(too_large));
+        }
+        let complete = available[length - 1] == b'\n';
+        line.extend_from_slice(&available[..length]);
+        reader.consume(length);
+        if complete {
+            return String::from_utf8(line)
+                .map_err(|_| RequestError::Bad("request contains invalid UTF-8"));
+        }
+    }
+}
+
+fn read_body_until(
+    reader: &mut BufReader<&mut TcpStream>,
+    mut body: &mut [u8],
+    deadline: Instant,
+) -> Result<(), RequestError> {
+    while !body.is_empty() {
+        set_read_timeout(reader.get_mut(), deadline)?;
+        let read = reader.read(body)?;
+        if read == 0 {
+            return Err(RequestError::Bad("incomplete body"));
+        }
+        body = &mut body[read..];
+    }
+    Ok(())
+}
+
+fn set_read_timeout(stream: &TcpStream, deadline: Instant) -> Result<(), RequestError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(RequestError::Bad("request timed out"));
+    }
+    stream.set_read_timeout(Some(remaining.min(HTTP_TIMEOUT)))?;
+    Ok(())
 }
 
 fn is_interrupted_client_read(err: &std::io::Error) -> bool {
@@ -174,5 +203,27 @@ impl From<std::io::Error> for RequestError {
         } else {
             Self::Bad("header read interrupted")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::{TcpListener, TcpStream},
+        time::Instant,
+    };
+
+    use super::{RequestError, set_read_timeout};
+
+    #[test]
+    fn expired_request_deadline_stops_before_reading() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        assert!(matches!(
+            set_read_timeout(&server, Instant::now()),
+            Err(RequestError::Bad("request timed out"))
+        ));
+        drop(client);
     }
 }

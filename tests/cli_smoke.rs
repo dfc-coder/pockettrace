@@ -82,6 +82,72 @@ fn pockettrace_validate_checks_snapshot_only() {
     assert!(stdout.contains("validated snapshot"));
 }
 
+#[cfg(unix)]
+#[test]
+fn default_storage_is_private_with_umask_022_and_refuses_unsafe_existing_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = env!("CARGO_BIN_EXE_pockettrace");
+    let cwd = temp_dir();
+    fs::set_permissions(&cwd, fs::Permissions::from_mode(0o700)).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/traces.json");
+    let output = Command::new("sh")
+        .current_dir(&cwd)
+        .args(["-c", "umask 022; exec \"$@\"", "sh", bin, "ingest"])
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let parent = cwd.join(".pockettrace");
+    let db = parent.join("pockettrace.db");
+    assert_eq!(
+        fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(db).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
+    let output = run_output(bin, &cwd, &["list"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("writable by group or others"));
+    fs::remove_dir_all(cwd).unwrap();
+}
+
+#[test]
+fn non_loopback_serve_does_not_create_default_storage() {
+    let cwd = temp_dir();
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pockettrace"))
+        .current_dir(&cwd)
+        .env("POCKETTRACE_BIND", "0.0.0.0:0")
+        .arg("serve")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("serve did not reject the non-loopback bind at startup");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must use a loopback IP address"));
+    assert!(!cwd.join(".pockettrace").exists());
+    fs::remove_dir_all(cwd).unwrap();
+}
+
 #[test]
 fn pockettrace_tree_prints_raw_execution_tree() {
     let bin = env!("CARGO_BIN_EXE_pockettrace");

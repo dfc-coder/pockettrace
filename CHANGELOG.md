@@ -1,8 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-beta.1 (candidate)
 
-No unreleased changes yet.
+### Fixed
+
+- Snapshot imports accept spans in any order and reject cyclic parent links.
+- HTTP request lines and headers are capped while reading, with a total read
+  deadline.
+- Local UI search handles UTF-8 and trace links safely encode IDs containing
+  spaces or reserved characters.
+- Trace detail pages display span payload evidence.
+- Alternate loopback ports are accepted by the local Host/Origin allowlist.
+- SSE subscriptions are capped so open tabs cannot exhaust request workers.
+  Slow subscribers retain at most one pending refresh notification.
+- CLI input uses the same 1 MiB limit as HTTP; new snapshots may have up to
+  128 span levels. Markdown exports keep trace metadata literal.
+
+### Distribution
+
+- Added the Linux x86-64 beta package, checksum and runtime smoke checks.
+- Added the MIT license, beta quickstart and security reporting policy.
+
+### Security
+
+- Reject non-loopback binds. On Unix, fresh default storage uses private
+  directory and file permissions.
+
+- Updated bundled SQLite and `anyhow` to versions that fix current RustSec
+  advisories; the minimum Rust version is now 1.99.
 
 ## 0.2.0
 

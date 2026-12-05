@@ -57,9 +57,13 @@ Optional:
 
 ### Limits summary
 
-- Max HTTP body: 1 MiB
+- Max request line and HTTP headers combined: 16 KiB
+- Max HTTP body and CLI snapshot file: 1 MiB
+- Total request-read deadline: 15 seconds
+- Max live SSE connections: 2
 - Max traces per snapshot: 100
 - Max spans per snapshot: 5000
+- Max root-to-leaf span depth: 128
 - Max id length: 200 bytes
 - Max name length: 200 bytes
 - Max status length: 50 bytes
@@ -88,12 +92,20 @@ Outputs:
 - `export` leaves the local DB/UI unredacted.
 - `ingest`: imports one snapshot JSON file into the local SQLite DB.
 - `validate`: parses and validates one snapshot JSON file without storing it.
+- `POCKETTRACE_BIND` accepts only loopback IPv4/IPv6 socket addresses; non-loopback and wildcard addresses fail before listener/database creation.
 
 Exit behavior:
 
 - success returns exit code `0`
 - invalid usage returns a non-zero exit code and points to `pockettrace help`
 - read/parse/validation failures return non-zero with a short local-only error
+
+### Local database permissions
+
+On Unix, fresh creation of the default `.pockettrace` directory uses mode `0700`
+and the new database uses `0600`. Existing files and custom database parent
+permissions are preserved. Other platforms use platform defaults. Back up SQLite
+with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 
 ### HTTP reference
 

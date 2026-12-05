@@ -19,6 +19,7 @@ pub fn run_server(
     db_path: PathBuf,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
+    let bind_address = listener.local_addr()?;
     listener.set_nonblocking(true)?;
     let (sender, receiver) = mpsc::sync_channel::<TcpStream>(QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
@@ -37,7 +38,7 @@ pub fn run_server(
                     Some(stream) => stream,
                     None => continue,
                 };
-                if let Err(err) = handle_connection(stream, &db_path, &shutdown) {
+                if let Err(err) = handle_connection(stream, &db_path, &shutdown, bind_address) {
                     eprintln!("request failed: {err:#}");
                 }
             }

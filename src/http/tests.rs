@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::Mutex;
 
 use anyhow::Result;
 
@@ -45,6 +46,39 @@ fn trace_filters_decode_query_values() -> Result<()> {
     assert!(response.contains("api&amp;worker"));
     assert!(response.contains("agent&amp;run=one+two"));
     assert!(!response.contains("No traces captured."));
+    Ok(())
+}
+
+#[test]
+fn custom_loopback_port_accepts_matching_host_and_origin() {
+    let (addr, _) = start_test_server();
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: localhost:{}\r\nOrigin: http://localhost:{}\r\n\r\n",
+        addr.port(),
+        addr.port()
+    );
+    assert!(http_request(addr, &request).starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn server_finds_unicode_query_values_and_handles_encoded_trace_ids() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "run #43".into(),
+            app: "local".into(),
+            name: "revisión".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    })?;
+    let search = get(addr, "/?q=revisi%C3%B3n");
+    assert!(search.contains("href=\"/traces/run%20%2343\""));
+    assert!(get(addr, "/traces/run%20%2343").starts_with("HTTP/1.1 200 OK"));
     Ok(())
 }
 
@@ -142,6 +176,41 @@ fn security_controls_return_controlled_responses() {
 }
 
 #[test]
+fn http_snapshot_at_exact_body_limit_is_accepted() {
+    let (addr, _) = start_test_server();
+    let mut body = br#"{"traces":[],"spans":[]}"#.to_vec();
+    body.resize(config::MAX_BODY_BYTES, b' ');
+    assert!(
+        post_snapshot(addr, std::str::from_utf8(&body).unwrap()).starts_with("HTTP/1.1 200 OK")
+    );
+}
+
+#[test]
+fn oversized_http_snapshot_does_not_create_database() {
+    let (addr, db_path) = start_test_server();
+    std::fs::remove_file(&db_path).unwrap();
+    let request = format!(
+        "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        config::MAX_BODY_BYTES + 1
+    );
+    let response = http_request(addr, &request);
+    assert!(response.starts_with("HTTP/1.1 413 Payload Too Large"));
+    assert!(!db_path.exists());
+}
+
+#[test]
+fn invalid_http_snapshot_does_not_create_database() {
+    let (addr, db_path) = start_test_server();
+    std::fs::remove_file(&db_path).unwrap();
+    let response = post_snapshot(
+        addr,
+        r#"{"traces":[{"id":"trace","name":"trace","duration_ms":1,"status":"ok"}],"spans":[{"id":"child","trace_id":"trace","parent_span_id":"missing","name":"child","duration_ms":1,"status":"failed"}]}"#,
+    );
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(!db_path.exists());
+}
+
+#[test]
 fn http_parser_rejects_ambiguous_or_malformed_requests() {
     let (addr, _) = start_test_server();
     let oversized_path = format!(
@@ -161,6 +230,10 @@ fn http_parser_rejects_ambiguous_or_malformed_requests() {
         ("transfer encoding", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}".to_string()),
         ("incomplete body", "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{}".to_string()),
         ("oversized path", oversized_path),
+        (
+            "oversized request line",
+            format!("GET /{} HTTP/1.1\r\n", "x".repeat(config::MAX_HEADER_BYTES)),
+        ),
     ];
     for (label, request) in cases {
         assert!(
@@ -286,8 +359,11 @@ fn shutdown_endpoint_stops_server() {
     assert!(TcpStream::connect(addr).is_err());
 }
 
+static SSE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn snapshot_import_notifies_sse_clients() {
+    let _guard = SSE_TEST_LOCK.lock().unwrap();
     let (addr, _) = start_test_server();
     let mut events = TcpStream::connect(addr).unwrap();
     events
@@ -304,6 +380,60 @@ fn snapshot_import_notifies_sse_clients() {
         event.contains("event: traces"),
         "missing traces event: {event:?}"
     );
+    events.shutdown(Shutdown::Both).unwrap();
+    super::events::broadcast_trace_update();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+}
+
+#[test]
+fn sse_limit_preserves_workers_for_requests_and_releases_slots() {
+    let _guard = SSE_TEST_LOCK.lock().unwrap();
+    super::events::broadcast_trace_update();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let (addr, _) = start_test_server();
+    let mut streams = Vec::new();
+    for _ in 0..2 {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .unwrap();
+        let response = read_until(&mut stream, "text/event-stream");
+        assert!(
+            response.contains("HTTP/1.1 200 OK"),
+            "unexpected SSE response: {response:?}"
+        );
+        streams.push(stream);
+    }
+
+    let rejected = http_request(
+        addr,
+        "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n",
+    );
+    assert!(rejected.starts_with("HTTP/1.1 503 Service Unavailable"));
+    assert!(get(addr, "/health").starts_with("HTTP/1.1 200 OK"));
+    streams[0].shutdown(Shutdown::Both).unwrap();
+    streams.clear();
+    assert!(post_snapshot(addr, &snapshot_json(78)).starts_with("HTTP/1.1 200 OK"));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+    while std::time::Instant::now() < deadline {
+        let mut replacement = TcpStream::connect(addr).unwrap();
+        replacement
+            .set_read_timeout(Some(std::time::Duration::from_millis(250)))
+            .unwrap();
+        replacement
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .unwrap();
+        let response = read_until(&mut replacement, "text/event-stream");
+        if response.contains("HTTP/1.1 200 OK") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("closed SSE stream did not release its subscription");
 }
 
 #[test]

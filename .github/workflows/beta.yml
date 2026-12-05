@@ -1,0 +1,71 @@
+name: Beta candidate
+
+on:
+  pull_request:
+  push:
+    branches: [develop, 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86-64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test and lint
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
+
+      - name: Audit locked dependencies
+        run: |
+          cargo install --locked --version 0.22.2 cargo-audit
+          cargo audit
+
+      - name: Scan Git history without printing credentials
+        run: |
+          archive=gitleaks_8.30.1_linux_x64.tar.gz
+          dir=$(mktemp -d)
+          curl --fail --silent --show-error --location \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" -o "$dir/$archive"
+          (cd "$dir" && echo "1f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -)
+          tar -xzf "$dir/$archive" -C "$dir" gitleaks
+          "$dir/gitleaks" git --redact=100 --log-opts='--all' .
+
+      - name: Build one archive and verify it in a runtime-only container
+        run: |
+          package=$(bash scripts/package-beta.sh)
+          (cd "$(dirname "$package")" && sha256sum -c "$(basename "$package").sha256")
+          scratch=$(mktemp -d)
+          tar -xzf "$package" -C "$scratch"
+          bundle="$scratch/$(basename "$package" .tar.gz)"
+          cp scripts/smoke-beta.py "$scratch/smoke-beta.py"
+          image=docker.io/library/python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+          podman pull "$image"
+          podman run --rm --pull=never --network=none --http-proxy=false \
+            --read-only --read-only-tmpfs=false --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+            --user 65534:65534 --cap-drop=all --security-opt=no-new-privileges \
+            -v "$bundle:/dist:ro,Z" -v "$scratch/smoke-beta.py:/smoke-beta.py:ro,Z" \
+            "$image" python -I -B /smoke-beta.py /dist
+          git diff --exit-code
+
+      - name: Keep the exact verified archive and checksum
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pockettrace-beta-linux-x86_64-${{ github.sha }}
+          path: |
+            target/beta/*.tar.gz
+            target/beta/*.tar.gz.sha256
+          if-no-files-found: error

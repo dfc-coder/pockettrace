@@ -1,6 +1,9 @@
 use std::{fs, path::Path};
 
-use anyhow::{Context, Result};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 
 use super::schema::{configure_db, init_db};
@@ -11,21 +14,146 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        Self::connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    pub fn open_or_create(path: &Path) -> Result<Self> {
+        if path == crate::config::db_path() {
+            prepare_default_database(path)?;
+        } else if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Self::connect(path, OpenFlags::default())
+    }
+
+    fn connect(path: &Path, mut flags: OpenFlags) -> Result<Self> {
+        if path == crate::config::db_path() {
+            check_default_path(path)?;
+            flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
+            flags.insert(OpenFlags::SQLITE_OPEN_NOFOLLOW);
+        }
+        let db = Connection::open_with_flags(path, flags)
             .with_context(|| format!("open database {}", path.display()))?;
         configure_db(&db)?;
         init_db(&db)?;
         Ok(Self { db })
     }
+}
 
-    pub fn open_or_create(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+fn prepare_default_database(path: &Path) -> Result<()> {
+    let parent = path.parent().expect("default database has parent");
+    if !parent.exists() {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        already_exists_ok(builder.create(parent))?;
+    }
+    check_default_directory(parent)?;
+    if !path.exists() {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        already_exists_ok(options.open(path).map(drop))?;
+    }
+    check_default_file(path)
+}
+
+fn already_exists_ok(result: std::io::Result<()>) -> std::io::Result<()> {
+    result.or_else(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            Ok(())
+        } else {
+            Err(error)
         }
-        let db =
-            Connection::open(path).with_context(|| format!("open database {}", path.display()))?;
-        configure_db(&db)?;
-        init_db(&db)?;
-        Ok(Self { db })
+    })
+}
+
+fn check_default_path(path: &Path) -> Result<()> {
+    check_default_directory(path.parent().expect("default database has parent"))?;
+    check_default_file(path)
+}
+
+fn check_default_directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        bail!("default database directory is not a real directory");
+    }
+    check_default_writable(&metadata)
+}
+
+fn check_default_file(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        bail!("default database path is not a regular file");
+    }
+    check_default_writable(&metadata)
+}
+
+fn check_default_writable(metadata: &fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
+    if metadata.permissions().mode() & 0o022 != 0 {
+        bail!("default database path is writable by group or others; see README.md persistence");
+    }
+    let _ = metadata;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{SqliteStore, prepare_default_database};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn fresh_default_database_has_private_modes_and_wal_files() {
+        let root = std::env::temp_dir().join(format!("pockettrace-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(".pockettrace/pockettrace.db");
+        prepare_default_database(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let store = SqliteStore::open_or_create(&path).unwrap();
+        store
+            .db
+            .execute_batch("CREATE TABLE mode_test (id INTEGER);")
+            .unwrap();
+        let wal = path.with_file_name("pockettrace.db-wal");
+        let shm = path.with_file_name("pockettrace.db-shm");
+        assert!(wal.exists());
+        assert!(shm.exists());
+        assert_eq!(
+            std::fs::metadata(wal).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(shm).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_path_rejects_symlink_directory() {
+        let root = std::env::temp_dir().join(format!("pockettrace-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = root.join(".pockettrace");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(prepare_default_database(&linked.join("pockettrace.db")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

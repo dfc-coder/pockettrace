@@ -5,7 +5,7 @@ ingest trace evidence, inspect it, and export a shareable report.
 
 ## What you need
 
-- Rust and Cargo installed.
+- Rust 1.99 or newer, and Cargo installed.
 - A terminal in the PocketTrace repository.
 - A PocketTrace snapshot JSON file. Use `examples/traces.json` for the first run.
 

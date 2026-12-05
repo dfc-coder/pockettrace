@@ -1,5 +1,6 @@
 use std::{
-    fs,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -181,30 +182,86 @@ pub fn tree_text(db_path: &Path, trace_id: &str) -> Result<String> {
 }
 
 pub fn ingest_file(db_path: &Path, path: &Path) -> Result<()> {
-    let text = fs::read_to_string(path).with_context(|| {
-        format!(
-            "read snapshot file {}; see docs/TROUBLESHOOTING.md",
-            path.display()
-        )
-    })?;
+    let text = read_snapshot_file(path)?;
     let snapshot: Snapshot = serde_json::from_str(&text)
         .context("parse snapshot json; see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")?;
     validate_snapshot(&snapshot).context("validate snapshot; see docs/CONTRACTS.md")?;
     let mut store = SqliteStore::open_or_create(db_path)?;
-    store.import_snapshot(&snapshot)?;
+    store.import_validated_snapshot(&snapshot)?;
     eprintln!("ingest accepted: {}", path.display());
     Ok(())
 }
 
 pub fn validate_file(path: &Path) -> Result<()> {
-    let text = fs::read_to_string(path).with_context(|| {
+    let text = read_snapshot_file(path)?;
+    let snapshot: Snapshot = serde_json::from_str(&text)
+        .context("parse snapshot json; see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")?;
+    validate_snapshot(&snapshot).context("validate snapshot; see docs/CONTRACTS.md")?;
+    Ok(())
+}
+
+fn read_snapshot_file(path: &Path) -> Result<String> {
+    let file = File::open(path).with_context(|| {
         format!(
             "read snapshot file {}; see docs/TROUBLESHOOTING.md",
             path.display()
         )
     })?;
-    let snapshot: Snapshot = serde_json::from_str(&text)
-        .context("parse snapshot json; see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")?;
-    validate_snapshot(&snapshot).context("validate snapshot; see docs/CONTRACTS.md")?;
-    Ok(())
+    let mut bytes = Vec::new();
+    file.take((config::MAX_BODY_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| {
+            format!(
+                "read snapshot file {}; see docs/TROUBLESHOOTING.md",
+                path.display()
+            )
+        })?;
+    if bytes.len() > config::MAX_BODY_BYTES {
+        bail!("snapshot file exceeds max {} bytes", config::MAX_BODY_BYTES);
+    }
+    String::from_utf8(bytes).context("snapshot file is not valid UTF-8")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ingest_file, validate_file};
+    use crate::config::MAX_BODY_BYTES;
+
+    #[test]
+    fn exact_limit_snapshot_file_is_accepted_by_size_check() {
+        let root = std::env::temp_dir().join(format!("pockettrace-exact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("snapshot.json");
+        let mut body = br#"{"traces":[],"spans":[]}"#.to_vec();
+        body.resize(MAX_BODY_BYTES, b' ');
+        std::fs::write(&input, body).unwrap();
+        validate_file(&input).unwrap();
+        let db = root.join("store.db");
+        ingest_file(&db, &input).unwrap();
+        assert!(db.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_snapshot_files_are_rejected_before_import() {
+        let root =
+            std::env::temp_dir().join(format!("pockettrace-oversize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("snapshot.json");
+        let db = root.join("store.db");
+        let mut body = br#"{"traces":[],"spans":[]}"#.to_vec();
+        body.resize(MAX_BODY_BYTES + 1, b' ');
+        std::fs::write(&input, body).unwrap();
+
+        for error in [
+            validate_file(&input).unwrap_err(),
+            ingest_file(&db, &input).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("snapshot file exceeds max"));
+        }
+        assert!(!db.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -16,7 +16,9 @@ mod assets;
 #[cfg(test)]
 mod tests;
 
-use escape::{display_app, html_escape, payload_class, status_class, url_encode};
+use escape::{
+    display_app, html_escape, payload_class, status_class, url_encode, url_encode_path_segment,
+};
 
 pub(crate) fn render_index_page(
     traces: &[TraceSummary],
@@ -83,7 +85,7 @@ pub(crate) fn render_trace_list(
 
         html.push_str(&format!(
             "<a class=\"trace-row {status_class}\" role=\"listitem\" href=\"/traces/{}\"><span class=\"badge\">{}</span><span class=\"trace-name\">{}</span><span class=\"metric\">{}ms</span><span class=\"status-pill {status_class}\">{}</span></a>",
-            html_escape(&trace.id),
+            url_encode_path_segment(&trace.id),
             html_escape(display_app(&trace.app)),
             html_escape(&trace.name),
             trace.duration_ms,
@@ -138,9 +140,46 @@ pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     render_payload_sections(&mut html, &stored.trace.payload)?;
     html.push_str("<section class=\"timeline-panel panel\" aria-labelledby=\"timeline-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Span timeline</span><h2 id=\"timeline-title\">Execution path</h2></div></div><pre class=\"timeline-pre\" tabindex=\"0\" aria-label=\"Span timeline\">");
     html.push_str(&html_escape(&render_trace_tree_text(stored)));
-    html.push_str("</pre></section></section></main></body></html>");
+    html.push_str("</pre></section>");
+    render_span_payloads(&mut html, &stored.spans)?;
+    html.push_str("</section></main></body></html>");
 
     Ok(html)
+}
+
+fn render_span_payloads(html: &mut String, spans: &[crate::domain::Span]) -> Result<()> {
+    let spans_with_payload = spans.iter().filter(|span| {
+        span.payload.input.is_some()
+            || span.payload.output.is_some()
+            || span.payload.attributes.is_some()
+            || span.payload.error.is_some()
+    });
+    let mut rendered = false;
+
+    for span in spans_with_payload {
+        if !rendered {
+            html.push_str(
+                "<section class=\"evidence-panel panel\" aria-labelledby=\"span-evidence-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Span evidence</span><h2 id=\"span-evidence-title\">Span payloads</h2></div></div><div class=\"evidence-stack\">",
+            );
+            rendered = true;
+        }
+        html.push_str(&format!("<h3>{}</h3>", html_escape(&span.name)));
+        for (title, value) in [
+            ("Error", &span.payload.error),
+            ("Input", &span.payload.input),
+            ("Output", &span.payload.output),
+            ("Attributes", &span.payload.attributes),
+        ] {
+            if let Some(value) = value {
+                render_json_section(html, title, value, false)?;
+            }
+        }
+    }
+
+    if rendered {
+        html.push_str("</div></section>");
+    }
+    Ok(())
 }
 
 fn render_payload_sections(html: &mut String, payload: &Payload) -> Result<()> {

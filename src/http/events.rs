@@ -9,12 +9,28 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use crate::config::MAX_SSE_CONNECTIONS;
+
 static LISTENERS: OnceLock<Mutex<Vec<Listener>>> = OnceLock::new();
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
-
 struct Listener {
     id: u64,
-    sender: mpsc::Sender<()>,
+    sender: mpsc::SyncSender<()>,
+}
+
+impl Listener {
+    fn new(id: u64) -> (Self, mpsc::Receiver<()>) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        (Self { id, sender }, receiver)
+    }
+
+    fn notify(&self) -> bool {
+        // A pending update already tells the client to fetch the latest state.
+        !matches!(
+            self.sender.try_send(()),
+            Err(mpsc::TrySendError::Disconnected(()))
+        )
+    }
 }
 
 pub struct Subscription {
@@ -28,18 +44,20 @@ impl Drop for Subscription {
     }
 }
 
-pub fn subscribe() -> Subscription {
-    let (sender, receiver) = mpsc::channel();
-    let id = NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut listeners) = listeners().lock() {
-        listeners.push(Listener { id, sender });
+pub fn subscribe() -> Option<Subscription> {
+    let mut listeners = listeners().lock().ok()?;
+    if listeners.len() >= MAX_SSE_CONNECTIONS {
+        return None;
     }
-    Subscription { id, receiver }
+    let id = NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed);
+    let (listener, receiver) = Listener::new(id);
+    listeners.push(listener);
+    Some(Subscription { id, receiver })
 }
 
 pub fn broadcast_trace_update() {
     if let Ok(mut listeners) = listeners().lock() {
-        listeners.retain(|listener| listener.sender.send(()).is_ok());
+        listeners.retain(Listener::notify);
     }
 }
 
@@ -52,7 +70,7 @@ pub fn write_event_stream(mut stream: TcpStream, subscription: Subscription) -> 
         return Ok(());
     }
 
-    // ponytail: one worker per SSE client; switch to nonblocking I/O if local UI fan-out grows.
+    // Live SSE uses one worker per connection; raise MAX_SSE_CONNECTIONS only with more workers.
     loop {
         let alive = match subscription.receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(()) => write_all(&mut stream, b"event: traces\ndata: updated\n\n")?,
@@ -108,8 +126,22 @@ mod tests {
     }
 
     #[test]
+    fn slow_subscriber_keeps_only_one_pending_update() {
+        let (listener, receiver) = super::Listener::new(1);
+        for _ in 0..10 {
+            assert!(listener.notify());
+        }
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert_eq!(receiver.try_recv(), Err(super::mpsc::TryRecvError::Empty));
+        assert!(listener.notify());
+        assert_eq!(receiver.try_recv(), Ok(()));
+        drop(receiver);
+        assert!(!listener.notify());
+    }
+
+    #[test]
     fn dropping_subscription_prunes_listener() {
-        let subscription = super::subscribe();
+        let subscription = super::subscribe().unwrap();
         let id = subscription.id;
         drop(subscription);
         assert!(

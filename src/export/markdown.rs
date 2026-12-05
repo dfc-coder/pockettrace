@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::{
     domain::{SNAPSHOT_SCHEMA_VERSION, StoredTrace},
-    render::render_trace_tree_text,
+    render::{render_trace_tree_text, single_line},
 };
 
 const REDACTED: &str = "[REDACTED]";
@@ -23,14 +23,14 @@ const SENSITIVE_KEYS: [&str; 10] = [
 
 pub fn trace_markdown(trace: &StoredTrace) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# {}", trace.trace.name);
+    let _ = writeln!(out, "# {}", heading_text(&trace.trace.name));
     let _ = writeln!(out);
-    let _ = writeln!(out, "- Trace ID: `{}`", trace.trace.id);
+    let _ = writeln!(out, "- Trace ID: {}", inline_code(&trace.trace.id));
     let _ = writeln!(out, "- Schema: `{}`", SNAPSHOT_SCHEMA_VERSION);
     if !trace.trace.app.is_empty() {
-        let _ = writeln!(out, "- App: `{}`", trace.trace.app);
+        let _ = writeln!(out, "- App: {}", inline_code(&trace.trace.app));
     }
-    let _ = writeln!(out, "- Status: `{}`", trace.trace.status);
+    let _ = writeln!(out, "- Status: {}", inline_code(&trace.trace.status));
     let _ = writeln!(out, "- Duration: `{}` ms", trace.trace.duration_ms);
     if let Some(input) = &trace.trace.payload.input {
         render_json_section(&mut out, "Input", input);
@@ -48,11 +48,50 @@ pub fn trace_markdown(trace: &StoredTrace) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "## Execution tree");
         let _ = writeln!(out);
-        let _ = writeln!(out, "```text");
-        out.push_str(&render_trace_tree_text(trace));
-        let _ = writeln!(out, "```");
+        let tree = render_trace_tree_text(trace);
+        let fence = "`".repeat((longest_backtick_run(&tree) + 1).max(3));
+        let _ = writeln!(out, "{fence}text");
+        out.push_str(&tree);
+        let _ = writeln!(out, "{fence}");
     }
     out
+}
+
+fn heading_text(value: &str) -> String {
+    let line = single_line(value);
+    let mut out = String::with_capacity(line.len());
+    for character in line.chars() {
+        if character.is_ascii_punctuation() && !matches!(character, '-' | '.') {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out
+}
+
+fn inline_code(value: &str) -> String {
+    let line = single_line(value);
+    if line.is_empty() {
+        return String::new();
+    }
+    let delimiter = "`".repeat(longest_backtick_run(&line) + 1);
+    // Backslashes are literal inside code spans; delimiters must not touch content backticks.
+    if !line.trim_matches(' ').is_empty()
+        && (line.starts_with([' ', '`']) || line.ends_with([' ', '`']))
+    {
+        format!("{delimiter} {line} {delimiter}")
+    } else {
+        format!("{delimiter}{line}{delimiter}")
+    }
+}
+
+fn longest_backtick_run(value: &str) -> usize {
+    value
+        .as_bytes()
+        .split(|&byte| byte != b'`')
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or_default()
 }
 
 fn render_json_section(out: &mut String, title: &str, value: &Value) {
@@ -99,6 +138,38 @@ mod tests {
     };
 
     use super::trace_markdown;
+
+    #[test]
+    fn markdown_metadata_is_literal_and_tree_cannot_close_fence() {
+        let trace = StoredTrace {
+            trace: Trace {
+                id: "id`\n## forged".into(),
+                app: "app\r\nmetadata".into(),
+                name: "![preview](https://example.invalid/x) <em>name</em>\n```json\nforged".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            spans: vec![Span {
+                id: "span".into(),
+                trace_id: "id`\n## forged".into(),
+                parent_span_id: None,
+                name: "hostile\n```\n# injected".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            }],
+        };
+        let markdown = trace_markdown(&trace);
+        assert!(markdown.starts_with(
+            "# \\!\\[preview\\]\\(https\\:\\/\\/example.invalid\\/x\\) \\<em\\>name\\<\\/em\\>"
+        ));
+        assert!(markdown.contains("- Trace ID: ``id`\\n## forged``\n"));
+        assert!(markdown.contains("- App: `app\\r\\nmetadata`\n"));
+        let tree = markdown.split_once("\n````text\n").unwrap().1;
+        assert!(tree.contains("hostile\\n```\\n# injected"));
+        assert!(tree.ends_with("\n````\n"));
+    }
 
     #[test]
     fn markdown_export_redacts_sensitive_payload_keys() {
@@ -181,6 +252,34 @@ mod tests {
         assert!(markdown.contains("charge-card 54ms error"));
         assert!(markdown.contains("validate-cart 12ms ok"));
         assert!(markdown.contains("    └── gateway-call 20ms ok"));
+    }
+
+    #[test]
+    fn markdown_tree_renders_legacy_deep_data_without_recursion() {
+        let trace_id = "deep";
+        let trace = StoredTrace {
+            trace: Trace {
+                id: trace_id.into(),
+                app: String::new(),
+                name: "deep".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            spans: (0..5000)
+                .map(|index| Span {
+                    id: format!("span-{index}"),
+                    trace_id: trace_id.into(),
+                    parent_span_id: (index > 0).then(|| format!("span-{}", index - 1)),
+                    name: "span".into(),
+                    duration_ms: 1,
+                    status: "ok".into(),
+                    payload: Payload::default(),
+                })
+                .collect(),
+        };
+        let rendered = render_trace_tree_text(&trace);
+        assert!(rendered.contains("span 1ms ok"));
     }
 
     #[test]

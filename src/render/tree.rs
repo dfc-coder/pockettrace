@@ -2,6 +2,8 @@ use std::{collections::HashMap, fmt::Write};
 
 use crate::domain::{Span, StoredTrace};
 
+use super::single_line;
+
 pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
     let mut children: HashMap<Option<&str>, Vec<&Span>> = HashMap::new();
     for span in &stored.spans {
@@ -18,30 +20,31 @@ pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
     let _ = writeln!(
         out,
         "{} {}ms {}",
-        stored.trace.name, stored.trace.duration_ms, stored.trace.status
+        single_line(&stored.trace.name),
+        stored.trace.duration_ms,
+        single_line(&stored.trace.status)
     );
-    render_children(&mut out, &children, None, "");
-    out
-}
-
-fn render_children(
-    out: &mut String,
-    children: &HashMap<Option<&str>, Vec<&Span>>,
-    parent: Option<&str>,
-    prefix: &str,
-) {
-    let Some(spans) = children.get(&parent) else {
-        return;
-    };
-    for (index, span) in spans.iter().enumerate() {
-        let last = index + 1 == spans.len();
+    let mut pending = Vec::new();
+    if let Some(roots) = children.get(&None) {
+        for (index, span) in roots.iter().enumerate().rev() {
+            pending.push((*span, String::new(), index + 1 == roots.len()));
+        }
+    }
+    while let Some((span, prefix, last)) = pending.pop() {
         let branch = if last { "└── " } else { "├── " };
         let _ = writeln!(
             out,
             "{prefix}{branch}{} {}ms {}",
-            span.name, span.duration_ms, span.status
+            single_line(&span.name),
+            span.duration_ms,
+            single_line(&span.status)
         );
         let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
-        render_children(out, children, Some(span.id.as_str()), &child_prefix);
+        if let Some(descendants) = children.get(&Some(span.id.as_str())) {
+            for (index, child) in descendants.iter().enumerate().rev() {
+                pending.push((*child, child_prefix.clone(), index + 1 == descendants.len()));
+            }
+        }
     }
+    out
 }

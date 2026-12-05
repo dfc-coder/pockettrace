@@ -1,10 +1,11 @@
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::{
     domain::{Snapshot, validate_snapshot},
@@ -24,6 +25,7 @@ pub(crate) fn handle_connection(
     mut stream: std::net::TcpStream,
     db_path: &Path,
     shutdown: &Arc<AtomicBool>,
+    bind_address: SocketAddr,
 ) -> Result<()> {
     let request = match read_request(&mut stream) {
         Ok(request) => request,
@@ -48,7 +50,7 @@ pub(crate) fn handle_connection(
     };
 
     if let Some(host) = request.header("host")
-        && !matches!(host, "localhost:4319" | "127.0.0.1:4319")
+        && !host_allowed(host, bind_address)
     {
         eprintln!("security rejection: invalid host");
         return write_response(
@@ -60,7 +62,7 @@ pub(crate) fn handle_connection(
     }
 
     if let Some(origin) = request.header("origin")
-        && !matches!(origin, "http://localhost:4319" | "http://127.0.0.1:4319")
+        && !origin_allowed(origin, bind_address)
     {
         eprintln!("security rejection: invalid origin");
         return write_response(
@@ -100,12 +102,20 @@ pub(crate) fn handle_connection(
     }
 
     if request.method == "GET" && request.path == "/api/events" {
-        return events::write_event_stream(stream, events::subscribe());
+        let Some(subscription) = events::subscribe() else {
+            return write_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain; charset=utf-8",
+                "live updates unavailable\n",
+            );
+        };
+        return events::write_event_stream(stream, subscription);
     }
 
-    if request.method == "POST" && request.path == "/api/snapshots" {
+    let snapshot = if request.method == "POST" && request.path == "/api/snapshots" {
         match serde_json::from_slice::<Snapshot>(&request.body) {
-            Ok(snapshot) if validate_snapshot(&snapshot).is_ok() => {}
+            Ok(snapshot) if validate_snapshot(&snapshot).is_ok() => Some(snapshot),
             _ => {
                 eprintln!("ingest rejected: invalid snapshot");
                 return write_response(
@@ -116,9 +126,11 @@ pub(crate) fn handle_connection(
                 );
             }
         }
-    }
+    } else {
+        None
+    };
 
-    match route(&request, db_path) {
+    match route(&request, db_path, snapshot.as_ref()) {
         Ok((status, content_type, body)) => {
             write_response(&mut stream, status, content_type, &body)
         }
@@ -131,7 +143,35 @@ pub(crate) fn handle_connection(
     }
 }
 
-fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'static str, String)> {
+fn host_allowed(host: &str, bind_address: SocketAddr) -> bool {
+    if matches!(host, "localhost:4319" | "127.0.0.1:4319") {
+        return true;
+    }
+    if bind_address.ip().is_loopback() {
+        return host == bind_address.to_string()
+            || ["localhost", "127.0.0.1", "[::1]"]
+                .iter()
+                .any(|name| host == port_host(name, bind_address.port()));
+    }
+    false
+}
+
+fn origin_allowed(origin: &str, bind_address: SocketAddr) -> bool {
+    matches!(origin, "http://localhost:4319" | "http://127.0.0.1:4319")
+        || origin
+            .strip_prefix("http://")
+            .is_some_and(|host| host_allowed(host, bind_address))
+}
+
+fn port_host(host: &str, port: u16) -> String {
+    format!("{host}:{port}")
+}
+
+fn route(
+    request: &HttpRequest,
+    db_path: &Path,
+    snapshot: Option<&Snapshot>,
+) -> Result<(&'static str, &'static str, String)> {
     let (path, query) = split_path_query(&request.path);
     match (request.method.as_str(), path) {
         ("GET", "/health") => Ok(("200 OK", "text/plain; charset=utf-8", "ok\n".into())),
@@ -146,7 +186,11 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
             ))
         }
         ("POST", "/api/snapshots") => {
-            import_snapshot_body_at(&request.body, db_path)?;
+            let Some(snapshot) = snapshot else {
+                bail!("validated snapshot missing before import");
+            };
+            let mut store = SqliteStore::open_or_create(db_path)?;
+            store.import_validated_snapshot(snapshot)?;
             eprintln!("ingest accepted: /api/snapshots");
             events::broadcast_trace_update();
             Ok(("200 OK", "text/plain; charset=utf-8", "ok\n".into()))
@@ -168,8 +212,15 @@ fn route(request: &HttpRequest, db_path: &Path) -> Result<(&'static str, &'stati
             ui::APP_JS.into(),
         )),
         _ if request.method == "GET" && path.starts_with("/traces/") => {
+            let Some(trace_id) = url_decode(&path[8..], false) else {
+                return Ok((
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    "not found\n".into(),
+                ));
+            };
             let store = SqliteStore::open(db_path)?;
-            match store.load_trace(&path[8..])? {
+            match store.load_trace(&trace_id)? {
                 Some(trace) => Ok((
                     "200 OK",
                     "text/html; charset=utf-8",
@@ -235,38 +286,88 @@ fn query_value(query: Option<&str>, key: &str) -> Option<String> {
     query.and_then(|query| {
         query.split('&').find_map(|part| {
             let (name, value) = part.split_once('=')?;
-            (name == key).then(|| url_decode(value))
+            (name == key).then(|| url_decode(value, true).unwrap_or_else(|| value.to_owned()))
         })
     })
 }
 
-fn url_decode(value: &str) -> String {
+fn url_decode(value: &str, plus_as_space: bool) -> Option<String> {
     let bytes = value.as_bytes();
-    let mut out = String::new();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
-            b'+' => out.push(' '),
-            b'%' if index + 2 < bytes.len() => {
-                if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    && let Ok(byte) = u8::from_str_radix(hex, 16)
-                {
-                    out.push(byte as char);
-                    index += 3;
-                    continue;
-                }
-                out.push('%');
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                index += 1;
             }
-            byte => out.push(byte as char),
+            b'%' if index + 2 < bytes.len() => {
+                let high = hex_digit(bytes[index + 1])?;
+                let low = hex_digit(bytes[index + 2])?;
+                out.push(high * 16 + low);
+                index += 3;
+            }
+            b'%' => return None,
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
         }
-        index += 1;
     }
-    out
+    String::from_utf8(out).ok()
 }
 
-pub(crate) fn import_snapshot_body_at(body: &[u8], db_path: &Path) -> Result<()> {
-    let snapshot: Snapshot = serde_json::from_slice(body)?;
-    validate_snapshot(&snapshot)?;
-    let mut store = SqliteStore::open_or_create(db_path)?;
-    store.import_snapshot(&snapshot)
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{host_allowed, origin_allowed, url_decode};
+
+    #[test]
+    fn configured_loopback_host_and_origin_are_allowed() {
+        let address = "127.0.0.1:4320".parse().unwrap();
+        assert!(host_allowed("127.0.0.1:4320", address));
+        assert!(host_allowed("localhost:4320", address));
+        assert!(origin_allowed("http://127.0.0.1:4320", address));
+        assert!(origin_allowed("http://localhost:4320", address));
+        assert!(!host_allowed("example.test:4320", address));
+        assert!(!origin_allowed("http://example.test:4320", address));
+    }
+
+    #[test]
+    fn bound_loopback_alias_uses_its_actual_ip() {
+        let address = "127.0.0.2:4320".parse().unwrap();
+        assert!(host_allowed("127.0.0.2:4320", address));
+        assert!(origin_allowed("http://127.0.0.2:4320", address));
+        assert!(!host_allowed("127.0.0.2:4321", address));
+    }
+
+    #[test]
+    fn configured_non_loopback_keeps_the_existing_local_allowlist() {
+        let address = "192.0.2.10:4320".parse().unwrap();
+        assert!(!host_allowed("192.0.2.10:4320", address));
+        assert!(host_allowed("127.0.0.1:4319", address));
+        assert!(!origin_allowed("http://192.0.2.10:4320", address));
+        assert!(origin_allowed("http://localhost:4319", address));
+    }
+
+    #[test]
+    fn url_decoding_preserves_utf8_and_rejects_invalid_path_encoding() {
+        assert_eq!(
+            url_decode("revisi%C3%B3n", true).as_deref(),
+            Some("revisión")
+        );
+        assert_eq!(url_decode("run%20%2343", false).as_deref(), Some("run #43"));
+        assert_eq!(url_decode("a+b", true).as_deref(), Some("a b"));
+        assert_eq!(url_decode("a+b", false).as_deref(), Some("a+b"));
+        assert!(url_decode("%ff", false).is_none());
+        assert!(url_decode("%q", false).is_none());
+    }
 }

@@ -26,6 +26,41 @@ fn execution_tree_construction_uses_parent_links() -> Result<()> {
 }
 
 #[test]
+fn overdeep_import_preserves_existing_database() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let existing: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    store.import_snapshot(&existing)?;
+    let invalid = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "too-deep".into(),
+            app: String::new(),
+            name: "too deep".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: (0..129)
+            .map(|index| Span {
+                id: format!("depth-{index}"),
+                trace_id: "too-deep".into(),
+                parent_span_id: (index > 0).then(|| format!("depth-{}", index - 1)),
+                name: "span".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            })
+            .collect(),
+    };
+    assert!(store.import_snapshot(&invalid).is_err());
+    assert_eq!(count_rows(&db_path, "traces")?, 2);
+    assert_eq!(count_rows(&db_path, "spans")?, 7);
+    assert!(store.load_trace("too-deep")?.is_none());
+    Ok(())
+}
+
+#[test]
 fn import_snapshot_is_idempotent() -> Result<()> {
     let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
     let db_path = temp_db();
@@ -34,6 +69,48 @@ fn import_snapshot_is_idempotent() -> Result<()> {
     store.import_snapshot(&snapshot)?;
     assert_eq!(count_rows(&db_path, "traces")?, 2);
     assert_eq!(count_rows(&db_path, "spans")?, 7);
+    Ok(())
+}
+
+#[test]
+fn import_snapshot_accepts_child_before_parent() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_reordered".into(),
+            app: String::new(),
+            name: "reordered spans".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![
+            Span {
+                id: "child".into(),
+                trace_id: "trace_reordered".into(),
+                parent_span_id: Some("parent".into()),
+                name: "child".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Span {
+                id: "parent".into(),
+                trace_id: "trace_reordered".into(),
+                parent_span_id: None,
+                name: "parent".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+        ],
+    };
+    store.import_snapshot(&snapshot)?;
+    let tree = store.load_execution_tree("trace_reordered")?.unwrap();
+    assert_eq!(tree.roots[0].run.id, "parent");
+    assert_eq!(tree.roots[0].children[0].run.id, "child");
     Ok(())
 }
 

@@ -40,6 +40,19 @@ pub(super) fn url_encode(value: &str) -> String {
     out
 }
 
+pub(super) fn url_encode_path_segment(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 pub(super) fn display_app(app: &str) -> &str {
     if app.is_empty() { "local" } else { app }
 }
