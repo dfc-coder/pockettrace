@@ -1,0 +1,12 @@
+{
+  "name": "pockettrace-sdk",
+  "version": "0.2.0-beta.1",
+  "description": "Explicit local instrumentation for PocketTrace",
+  "license": "MIT",
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "exports": {".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"}},
+  "files": ["dist"],
+  "scripts": {"build": "tsc", "test": "npm run build && node --test"},
+  "devDependencies": {"@types/node": "22.15.3", "typescript": "5.9.3"}
+}

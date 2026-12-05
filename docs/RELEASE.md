@@ -17,7 +17,10 @@ private reporting.
    sidecar per native target. Runtime smoke checks run without Rust in PATH:
    Linux runs in a container and Windows runs on Windows Server 2025. Checks cover
    validate, ingest, start, shut down, restart, inspect and export using the same
-   DB. If a check fails, fix it and build a new candidate.
+   DB. On both platforms, the SDK jobs must also send a sample from Python,
+   TypeScript, Go and Rust to the release binary and verify the trace in the
+   inspector and Markdown export. If a check fails, fix it and build a new
+   candidate.
 3. Review the target archive and its SHA-256 sidecar: Linux produces
    `pockettrace-<version>-linux-x86_64.tar.gz`; Windows produces
    `pockettrace-<version>-windows-x86_64.zip`. Each archive contains the native

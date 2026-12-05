@@ -20,9 +20,11 @@ jobs:
           - runner: ubuntu-22.04
             platform: linux-x86_64
             extension: tar.gz
+            binary: target/x86_64-unknown-linux-gnu/release/pockettrace
           - runner: windows-2025
             platform: windows-x86_64
             extension: zip
+            binary: target/x86_64-pc-windows-msvc/release/pockettrace.exe
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: '1.99.0'
@@ -45,6 +47,7 @@ jobs:
         run: |
           cargo install --locked --version 0.22.2 cargo-audit
           cargo audit
+          cargo audit --file sdk/rust/Cargo.lock
 
       - name: Scan Git history without printing credentials
         if: runner.os == 'Linux'
@@ -98,6 +101,37 @@ jobs:
           } finally {
             $env:Path = $originalPath
           }
+          git diff --exit-code
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Test Python, TypeScript, Go and Rust SDKs against the release binary
+        shell: bash
+        env:
+          SDK_BINARY: ${{ matrix.binary }}
+        run: |
+          root="$PWD"
+          bin="$root/$SDK_BINARY"
+          smoke="$root/scripts/smoke-sdks.py"
+          (cd sdk/python && python -B -m unittest -v)
+          python -B "$smoke" "$bin" python -B sdk/python/demo.py
+          (cd sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund && npm test)
+          python -B "$smoke" "$bin" node sdk/typescript/demo.mjs
+          (cd sdk/go && go vet ./... && go test ./... && python -B "$smoke" "$bin" go run ./cmd/demo)
+          cargo fmt --manifest-path sdk/rust/Cargo.toml --all -- --check
+          cargo clippy --manifest-path sdk/rust/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path sdk/rust/Cargo.toml --locked
+          python -B "$smoke" "$bin" cargo run --locked --manifest-path sdk/rust/Cargo.toml --example demo --
           git diff --exit-code
 
       - name: Keep the exact verified archive and checksum

@@ -5,3 +5,10 @@
 .pi*/
 openspec/
 examples/javascript/**
+/sdk/python/__pycache__/
+/sdk/python/build/
+/sdk/python/dist/
+/sdk/python/*.egg-info/
+/sdk/typescript/node_modules/
+/sdk/typescript/dist/
+/sdk/rust/target/

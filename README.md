@@ -33,6 +33,7 @@ certified OWASP-compliant product.
 For native Linux and Windows x86-64 beta packages, see the [binary quickstart and feedback guide](docs/BETA.md). Smoke evidence is scoped to Debian 12 and Windows Server 2025.
 
 For a step-by-step developer guide, see `docs/GETTING_STARTED.md`.
+To instrument your own app, see the [Python, TypeScript (Node.js), Go and Rust SDKs](sdk/README.md).
 
 ```bash
 cargo run -- --db-path .pockettrace/pockettrace.db ingest examples/traces.json

@@ -70,6 +70,13 @@ On PowerShell:
 The checksum checks integrity, not authenticity. Download both files from the
 PocketTrace release page, not from separate third-party mirrors.
 
+## Try it with your own code
+
+The candidate's [source SDKs](https://github.com/dfc-coder/pockettrace/blob/develop/sdk/README.md)
+cover Python, TypeScript (Node.js), Go and Rust. Use the source at the commit
+listed for the candidate you downloaded. SDK packages are not yet published
+in registries.
+
 ## Send feedback
 
 Open a [GitHub issue](https://github.com/dfc-coder/pockettrace/issues/new) with

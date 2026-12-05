@@ -2,6 +2,13 @@
 
 ## 0.2.0-beta.1 (candidate)
 
+### Added
+
+- Source SDKs for Python, TypeScript (Node.js), Go and Rust: explicit trace and
+  span timing, immutable snapshot contents after completion, and local ingest.
+- SDK examples and tests that import a nested failed span and verify inspection
+  and Markdown export against the release binary on both CI targets.
+
 ### Fixed
 
 - Snapshot imports accept spans in any order and reject cyclic parent links.
@@ -9,7 +16,9 @@
   deadline.
 - Local UI search handles UTF-8 and trace links safely encode IDs containing
   spaces or reserved characters.
-- Trace detail pages display span payload evidence.
+- The redesigned trace viewer shows errors alongside their spans, fits narrow
+  screens, and preserves search text and focus during live updates. Motion
+  respects the system's reduced-motion preference.
 - Alternate loopback ports are accepted by the local Host/Origin allowlist.
 - SSE subscriptions are capped so open tabs cannot exhaust request workers.
   Slow subscribers retain at most one pending refresh notification.
