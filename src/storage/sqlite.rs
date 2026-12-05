@@ -43,10 +43,11 @@ impl SqliteStore {
 fn prepare_default_database(path: &Path) -> Result<()> {
     let parent = path.parent().expect("default database has parent");
     if !parent.exists() {
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        builder.mode(0o700);
-        already_exists_ok(builder.create(parent))?;
+        let created = fs::DirBuilder::new().mode(0o700).create(parent);
+        #[cfg(not(unix))]
+        let created = fs::create_dir(parent);
+        already_exists_ok(created)?;
     }
     check_default_directory(parent)?;
     if !path.exists() {
