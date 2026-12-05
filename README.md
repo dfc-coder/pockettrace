@@ -30,7 +30,7 @@ certified OWASP-compliant product.
 
 ## Quickstart
 
-For the Linux x86-64 beta package, see the [binary quickstart and feedback guide](docs/BETA.md).
+For native Linux and Windows x86-64 beta packages, see the [binary quickstart and feedback guide](docs/BETA.md). Smoke evidence is scoped to Debian 12 and Windows Server 2025.
 
 For a step-by-step developer guide, see `docs/GETTING_STARTED.md`.
 

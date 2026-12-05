@@ -1,4 +1,4 @@
-"""Generate notices from the locked Cargo graph for the packaged Linux target."""
+"""Generate notices from the locked Cargo graph for the packaged native target."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import sys
 def main():
     metadata = json.load(sys.stdin)
     workspace = set(metadata["workspace_members"])
-    print("PocketTrace — third-party license notices (Linux x86-64)\n")
+    print("PocketTrace — third-party license notices (native x86-64 target)\n")
     for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
         if package["id"] in workspace:
             continue

@@ -10,8 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  linux-x86-64:
-    runs-on: ubuntu-22.04
+  candidate:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+            extension: tar.gz
+          - runner: windows-2025
+            platform: windows-x86_64
+            extension: zip
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: '1.99.0'
@@ -22,6 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Test and lint
+        shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           cargo fmt --all -- --check
@@ -29,11 +41,13 @@ jobs:
           cargo test --locked --all-features
 
       - name: Audit locked dependencies
+        if: runner.os == 'Linux'
         run: |
           cargo install --locked --version 0.22.2 cargo-audit
           cargo audit
 
       - name: Scan Git history without printing credentials
+        if: runner.os == 'Linux'
         run: |
           archive=gitleaks_8.30.1_linux_x64.tar.gz
           dir=$(mktemp -d)
@@ -43,9 +57,10 @@ jobs:
           tar -xzf "$dir/$archive" -C "$dir" gitleaks
           "$dir/gitleaks" git --redact=100 --log-opts='--all' .
 
-      - name: Build one archive and verify it in a runtime-only container
+      - name: Build the Linux archive and verify it in a runtime-only container
+        if: runner.os == 'Linux'
         run: |
-          package=$(bash scripts/package-beta.sh)
+          package=$(python3 -B scripts/package-beta.py)
           (cd "$(dirname "$package")" && sha256sum -c "$(basename "$package").sha256")
           scratch=$(mktemp -d)
           tar -xzf "$package" -C "$scratch"
@@ -60,12 +75,37 @@ jobs:
             "$image" python -I -B /smoke-beta.py /dist
           git diff --exit-code
 
+      - name: Build the Windows ZIP and verify the extracted executable natively
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
+          $python = (Get-Command python.exe -CommandType Application).Source
+          $package = & $python -B scripts/package-beta.py
+          $basename = Split-Path -Leaf $package
+          $expected = Get-Content -LiteralPath "$package.sha256" -Raw
+          $actual = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+          if ($expected.TrimEnd() -ne "$actual  $basename") { throw "Checksum mismatch: $basename" }
+          Write-Output "$basename`: OK"
+          $scratch = Join-Path $env:RUNNER_TEMP ("pockettrace smoke " + [Guid]::NewGuid())
+          Expand-Archive -LiteralPath $package -DestinationPath $scratch
+          $bundle = Join-Path $scratch ([IO.Path]::GetFileNameWithoutExtension($basename))
+          $originalPath = $env:Path
+          try {
+            $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+            & $python -I -B scripts/smoke-beta.py $bundle
+          } finally {
+            $env:Path = $originalPath
+          }
+          git diff --exit-code
+
       - name: Keep the exact verified archive and checksum
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pockettrace-beta-linux-x86_64-${{ github.sha }}
+          name: pockettrace-beta-${{ matrix.platform }}-${{ github.sha }}
           path: |
-            target/beta/*.tar.gz
-            target/beta/*.tar.gz.sha256
+            target/beta/*.${{ matrix.extension }}
+            target/beta/*.${{ matrix.extension }}.sha256
           if-no-files-found: error

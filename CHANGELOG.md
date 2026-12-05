@@ -18,7 +18,7 @@
 
 ### Distribution
 
-- Added the Linux x86-64 beta package, checksum and runtime smoke checks.
+- Added native Linux and Windows x86-64 beta packages, checksums and runtime smoke checks; evidence is scoped to Debian 12 and Windows Server 2025.
 - Added the MIT license, beta quickstart and security reporting policy.
 
 ### Security

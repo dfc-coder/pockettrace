@@ -1,6 +1,7 @@
 """Prove the extracted release binary works without a Rust toolchain."""
 
 import http.client
+import os
 from pathlib import Path
 import re
 import shutil
@@ -23,22 +24,25 @@ def request(port, path, method="GET"):
 
 def serve(bin_path, cwd, inspect):
     log_path = cwd / "server.log"
-    with log_path.open("w") as log:
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        env = {"POCKETTRACE_BIND": "127.0.0.1:0"}
+        if "SystemRoot" in os.environ:
+            env["SystemRoot"] = os.environ["SystemRoot"]
         with subprocess.Popen(
             [bin_path, "serve"], cwd=cwd,
-            env={"POCKETTRACE_BIND": "127.0.0.1:0"},
+            env=env,
             stdout=subprocess.DEVNULL, stderr=log,
         ) as process:
             try:
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline and process.poll() is None:
-                    output = log_path.read_text()
+                    output = log_path.read_text(encoding="utf-8", errors="replace")
                     match = re.search(r"^local url: http://127\.0\.0\.1:(\d+)$", output, re.M)
                     if match:
                         break
                     time.sleep(0.05)
                 else:
-                    raise RuntimeError(f"Server did not start: {log_path.read_text()}")
+                    raise RuntimeError(f"Server did not start: {log_path.read_text(encoding='utf-8', errors='replace')}")
                 port = int(match[1])
                 request(port, "/health")
                 if inspect:
@@ -53,17 +57,17 @@ def serve(bin_path, cwd, inspect):
 
 
 def main(bundle):
-    assert not shutil.which("cargo") and not shutil.which("rustc"), "Use a runtime-only image"
+    assert not shutil.which("cargo") and not shutil.which("rustc"), "Run the smoke check without Rust tools in PATH"
     bundle = Path(bundle).resolve()
-    binary = bundle / "pockettrace"
+    binary = bundle / ("pockettrace.exe" if sys.platform == "win32" else "pockettrace")
     fixture = bundle / "traces.json"
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "README.md"):
         assert (bundle / name).stat().st_size > 0, name
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(prefix="pockettrace smoke ") as directory:
         cwd = Path(directory)
 
         def cli(*args):
-            return subprocess.check_output([binary, *args], cwd=cwd, text=True, timeout=5)
+            return subprocess.check_output([binary, *args], cwd=cwd, encoding="utf-8", timeout=5)
 
         version = cli("--version").strip()
         assert "-beta." in version, version
