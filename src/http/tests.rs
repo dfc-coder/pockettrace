@@ -318,15 +318,13 @@ fn index_page_has_local_reactive_asset_and_partial() {
     assert!(post_snapshot(addr, &snapshot_json(1)).starts_with("HTTP/1.1 200 OK"));
     let index = get(addr, "/");
     assert!(index.contains("<link rel=\"stylesheet\" href=\"/assets/app.css\">"));
-    assert!(index.contains("Local trace autopsy"));
-    assert!(index.contains("Local runs. Raw payloads. Failure evidence."));
+    assert!(index.contains("Local trace inspector"));
+    assert!(index.contains("<h1>Captured traces</h1>"));
     assert!(!index.contains("id=\"shutdown\""));
-    assert!(index.contains("<section id=\"traces\" class=\"run-console\">"));
+    assert!(index.contains("id=\"trace-results\""));
     assert!(index.contains("<script src=\"/assets/app.js\" defer></script>"));
     let css = get(addr, "/assets/app.css");
     assert!(css.contains("Content-Type: text/css; charset=utf-8"));
-    assert!(css.contains("--display: Impact"));
-    assert!(css.contains("--shadow: 7px 7px 0 var(--line)"));
     assert!(css.contains(".trace-row.status-failed"));
     let app = get(addr, "/assets/app.js");
     assert!(app.contains("new EventSource('/api/events')"));
@@ -335,6 +333,7 @@ fn index_page_has_local_reactive_asset_and_partial() {
     let partial = get(addr, "/partials/traces");
     assert!(partial.contains("/traces/trace_1"));
     assert!(partial.contains("trace-row status-ok"));
+    assert!(!partial.contains("<form"));
 }
 
 #[test]

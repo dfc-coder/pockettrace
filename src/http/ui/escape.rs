@@ -16,16 +16,6 @@ pub(super) fn status_class(status: &str) -> &'static str {
     }
 }
 
-pub(super) fn payload_class(title: &str) -> &'static str {
-    match title {
-        "Input" => "payload-input",
-        "Output" => "payload-output",
-        "Attributes" => "payload-attributes",
-        "Error" => "payload-error",
-        _ => "payload-generic",
-    }
-}
-
 pub(super) fn url_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {

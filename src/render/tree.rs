@@ -4,7 +4,8 @@ use crate::domain::{Span, StoredTrace};
 
 use super::single_line;
 
-pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
+/// Depth-first span order, with the ancestry guide and last-sibling marker.
+pub(crate) fn span_branches(stored: &StoredTrace) -> impl Iterator<Item = (&Span, String, bool)> {
     let mut children: HashMap<Option<&str>, Vec<&Span>> = HashMap::new();
     for span in &stored.spans {
         children
@@ -16,6 +17,25 @@ pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
         spans.sort_by_key(|span| span.id.as_str());
     }
 
+    let mut pending = Vec::new();
+    if let Some(roots) = children.get(&None) {
+        for (index, span) in roots.iter().enumerate().rev() {
+            pending.push((*span, String::new(), index + 1 == roots.len()));
+        }
+    }
+    std::iter::from_fn(move || {
+        let (span, prefix, last) = pending.pop()?;
+        if let Some(descendants) = children.get(&Some(span.id.as_str())) {
+            let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
+            for (index, child) in descendants.iter().enumerate().rev() {
+                pending.push((*child, child_prefix.clone(), index + 1 == descendants.len()));
+            }
+        }
+        Some((span, prefix, last))
+    })
+}
+
+pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -24,13 +44,7 @@ pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
         stored.trace.duration_ms,
         single_line(&stored.trace.status)
     );
-    let mut pending = Vec::new();
-    if let Some(roots) = children.get(&None) {
-        for (index, span) in roots.iter().enumerate().rev() {
-            pending.push((*span, String::new(), index + 1 == roots.len()));
-        }
-    }
-    while let Some((span, prefix, last)) = pending.pop() {
+    for (span, prefix, last) in span_branches(stored) {
         let branch = if last { "└── " } else { "├── " };
         let _ = writeln!(
             out,
@@ -39,12 +53,6 @@ pub(crate) fn render_trace_tree_text(stored: &StoredTrace) -> String {
             span.duration_ms,
             single_line(&span.status)
         );
-        let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
-        if let Some(descendants) = children.get(&Some(span.id.as_str())) {
-            for (index, child) in descendants.iter().enumerate().rev() {
-                pending.push((*child, child_prefix.clone(), index + 1 == descendants.len()));
-            }
-        }
     }
     out
 }

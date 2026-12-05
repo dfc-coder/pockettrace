@@ -1,24 +1,32 @@
+mod assets;
 mod escape;
+
+#[cfg(test)]
+mod tests;
+
+use std::{collections::HashSet, fmt::Write};
 
 use anyhow::Result;
 use serde_json::Value;
 
 use crate::{
-    domain::{Payload, StoredTrace},
-    render::render_trace_tree_text,
+    domain::{Payload, Span, StoredTrace},
+    render::span_branches,
     storage::{TraceFilter, TraceSummary},
 };
 
 pub(crate) use assets::{APP_CSS, APP_JS};
 
-mod assets;
+use escape::{display_app, html_escape, status_class, url_encode, url_encode_path_segment};
 
-#[cfg(test)]
-mod tests;
+const BRAND: &str = r#"<header class="masthead"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">PT</span>PocketTrace</a><span class="masthead-note">Local trace inspector</span></header>"#;
 
-use escape::{
-    display_app, html_escape, payload_class, status_class, url_encode, url_encode_path_segment,
-};
+fn page_start(title: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body>{BRAND}",
+        html_escape(title)
+    )
+}
 
 pub(crate) fn render_index_page(
     traces: &[TraceSummary],
@@ -27,7 +35,9 @@ pub(crate) fn render_index_page(
     filter: &TraceFilter,
 ) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>PocketTrace</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-home\"><main class=\"app-shell home-shell\"><header class=\"topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Local collector status\"><span>LOCALHOST:4319</span><span>SQLITE/WAL</span><span>LIVE SSE</span><span>Snapshot contract</span></nav></header><section class=\"hero hero-compact\"><span class=\"eyebrow\">Local trace autopsy</span><h1 class=\"wordmark\">PocketTrace</h1><p class=\"kicker\">Local runs. Raw payloads. Failure evidence. Click a trace to open its autopsy.</p></section><section id=\"traces\" class=\"run-console\">{}</section></main><script src=\"/assets/app.js\" defer></script></body></html>",
+        "{}<main class=\"workspace\"><h1>Captured traces</h1>{}<div id=\"trace-results\">{}</div></main><script src=\"/assets/app.js\" defer></script></body></html>",
+        page_start("PocketTrace"),
+        render_trace_filter(filter),
         render_trace_list(traces, page, has_next, filter)
     )
 }
@@ -38,190 +48,216 @@ pub(crate) fn render_trace_list(
     has_next: bool,
     filter: &TraceFilter,
 ) -> String {
-    let trace_count = traces.len();
-    let trace_label = if trace_count == 1 {
-        "1 trace".to_string()
-    } else {
-        format!("{trace_count} traces")
-    };
-
-    let mut html = format!(
-        "<div class=\"console-head\"><div><span class=\"section-kicker\">/ Run buffer</span><h2 id=\"buffer-title\">Captured traces</h2><p class=\"console-help\">POST /api/snapshots → local buffer → trace autopsy.</p></div><span class=\"badge metric-badge\">{}</span></div>",
-        html_escape(&trace_label)
-    );
-
-    html.push_str(&render_trace_filter(filter));
-
-    let pager = if page <= 1 && !has_next {
-        String::new()
-    } else {
-        let prev = if page > 1 {
-            format!("<a href=\"{}\">Previous</a>", page_url(page - 1, filter))
-        } else {
-            "<span>Previous</span>".into()
-        };
-        let next = if has_next {
-            format!("<a href=\"{}\">Next</a>", page_url(page + 1, filter))
-        } else {
-            "<span>Next</span>".into()
-        };
-        format!(
-            "<nav class=\"pager\" aria-label=\"Trace pages\">{prev}<span>Page {page}</span>{next}</nav>"
-        )
-    };
-
-    if traces.is_empty() {
-        html.push_str(
-            "<div class=\"empty-state\"><strong>No traces captured.</strong><span>POST a snapshot to <code>/api/snapshots</code> and this buffer will update locally.</span></div>",
+    let count = traces.len();
+    let noun = if count == 1 { "trace" } else { "traces" };
+    let mut html = format!("<p class=\"result-count\">{count} {noun} on this page</p>");
+    if count == 0 {
+        let (title, help) =
+            if filter.q.is_empty() && filter.app.is_empty() && filter.status.is_empty() {
+                if page == 1 {
+                    (
+                        "No traces captured",
+                        "Run <code>pockettrace ingest &lt;snapshot.json&gt;</code> to add a trace.",
+                    )
+                } else {
+                    (
+                        "No traces on this page",
+                        "<a href=\"/\">Return to the first page</a>.",
+                    )
+                }
+            } else {
+                (
+                    "No matching traces",
+                    "Try a different search or clear the filters.",
+                )
+            };
+        let _ = write!(
+            html,
+            "<section class=\"empty\"><h2>{title}</h2><p>{help}</p></section>"
         );
-        html.push_str(&pager);
-        return html;
+    } else {
+        html.push_str("<div class=\"trace-columns\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span></div><ul class=\"trace-list\" role=\"list\" aria-label=\"Captured traces\">");
+        for trace in traces {
+            let _ = write!(
+                html,
+                "<li><a class=\"trace-row {}\" href=\"/traces/{}\"><span class=\"trace-label\"><strong>{}</strong><small>{}</small></span><span class=\"duration\">{} ms</span>{}</a></li>",
+                status_class(&trace.status),
+                url_encode_path_segment(&trace.id),
+                html_escape(&trace.name),
+                html_escape(display_app(&trace.app)),
+                trace.duration_ms,
+                status(&trace.status)
+            );
+        }
+        html.push_str("</ul>");
     }
-
-    html.push_str("<div class=\"trace-table\" role=\"list\" aria-label=\"Captured traces\"><div class=\"trace-row trace-row-head\" aria-hidden=\"true\"><span>App</span><span>Trace</span><span>Duration</span><span>Status</span></div>");
-
-    for trace in traces {
-        let status_class = status_class(&trace.status);
-
-        html.push_str(&format!(
-            "<a class=\"trace-row {status_class}\" role=\"listitem\" href=\"/traces/{}\"><span class=\"badge\">{}</span><span class=\"trace-name\">{}</span><span class=\"metric\">{}ms</span><span class=\"status-pill {status_class}\">{}</span></a>",
-            url_encode_path_segment(&trace.id),
-            html_escape(display_app(&trace.app)),
-            html_escape(&trace.name),
-            trace.duration_ms,
-            html_escape(&trace.status)
-        ));
+    if page > 1 || has_next {
+        html.push_str("<nav class=\"pager\" aria-label=\"Trace pages\">");
+        if page > 1 {
+            let _ = write!(
+                html,
+                "<a href=\"{}\">Previous</a>",
+                page_url(page - 1, filter)
+            );
+        }
+        let _ = write!(html, "<span>Page {page}</span>");
+        if has_next {
+            let _ = write!(html, "<a href=\"{}\">Next</a>", page_url(page + 1, filter));
+        }
+        html.push_str("</nav>");
     }
-
-    html.push_str("</div>");
-    html.push_str(&pager);
     html
 }
 
 fn render_trace_filter(filter: &TraceFilter) -> String {
     format!(
-        "<form class=\"trace-filter\" method=\"get\" action=\"/\"><label>Search<input name=\"q\" value=\"{}\" placeholder=\"trace id, app, name, or status\"></label><button type=\"submit\">Search</button><a class=\"reset-filter\" href=\"/\">Reset</a></form>",
+        "<form class=\"trace-filter\" method=\"get\" action=\"/\"><label for=\"trace-search\">Search traces</label><div class=\"search-controls\"><input id=\"trace-search\" name=\"q\" value=\"{}\" placeholder=\"Name, app, ID, or status\"><button type=\"submit\">Search</button><a href=\"/\">Clear</a></div></form>",
         html_escape(&filter.q)
     )
 }
 
 fn page_url(page: usize, filter: &TraceFilter) -> String {
     let mut parts = vec![format!("page={page}")];
-    if !filter.app.is_empty() {
-        parts.push(format!("app={}", url_encode(&filter.app)));
-    }
-    if !filter.q.is_empty() {
-        parts.push(format!("q={}", url_encode(&filter.q)));
-    }
-    if !filter.status.is_empty() {
-        parts.push(format!("status={}", url_encode(&filter.status)));
+    for (name, value) in [
+        ("app", &filter.app),
+        ("q", &filter.q),
+        ("status", &filter.status),
+    ] {
+        if !value.is_empty() {
+            parts.push(format!("{name}={}", url_encode(value)));
+        }
     }
     html_escape(&format!("/?{}", parts.join("&")))
 }
 
-pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
-    let status_class = status_class(&stored.trace.status);
-    let span_label = if stored.spans.len() == 1 {
-        "1 span".to_string()
-    } else {
-        format!("{} spans", stored.spans.len())
-    };
+fn status(value: &str) -> String {
+    format!(
+        "<span class=\"status {}\">{}</span>",
+        status_class(value),
+        html_escape(value)
+    )
+}
 
+pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
+    let trace = &stored.trace;
+    let count = stored.spans.len();
+    let noun = if count == 1 { "span" } else { "spans" };
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body class=\"screen screen-detail\"><main class=\"app-shell detail-shell\"><header class=\"topbar detail-topbar\"><a class=\"brand-mark\" href=\"/\" aria-label=\"PocketTrace home\">PT</a><nav class=\"topnav\" aria-label=\"Trace navigation\"><a href=\"/\">Run buffer</a><span>Trace autopsy</span></nav></header><section class=\"report-head\"><span class=\"eyebrow\">Autopsy report</span><h1 class=\"trace-title\">{}</h1><div class=\"trace-summary report-metrics\"><span class=\"badge metric-badge\">{}</span><span class=\"badge metric-badge\">{}ms</span><span class=\"badge metric-badge\">{}</span><span class=\"badge status-badge status-pill {status_class}\">{}</span></div></section><section class=\"workbench\">",
-        html_escape(&stored.trace.id),
-        html_escape(&stored.trace.name),
-        html_escape(display_app(&stored.trace.app)),
-        stored.trace.duration_ms,
-        html_escape(&span_label),
-        html_escape(&stored.trace.status)
+        "{}<main class=\"workspace report\"><a class=\"back\" href=\"/\">← All traces</a><h1 class=\"trace-title\">{}</h1><div class=\"trace-meta\">{}<span class=\"duration\">{} ms</span><span>{}</span></div><section class=\"execution\" aria-labelledby=\"execution-path\"><header class=\"section-heading\"><h2 id=\"execution-path\">Execution path</h2><span>{count} {noun}</span></header>",
+        page_start(&format!("{} — PocketTrace", trace.name)),
+        html_escape(&trace.name),
+        status(&trace.status),
+        trace.duration_ms,
+        html_escape(display_app(&trace.app))
     );
 
-    render_payload_sections(&mut html, &stored.trace.payload)?;
-    html.push_str("<section class=\"timeline-panel panel\" aria-labelledby=\"timeline-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Span timeline</span><h2 id=\"timeline-title\">Execution path</h2></div></div><pre class=\"timeline-pre\" tabindex=\"0\" aria-label=\"Span timeline\">");
-    html.push_str(&html_escape(&render_trace_tree_text(stored)));
-    html.push_str("</pre></section>");
-    render_span_payloads(&mut html, &stored.spans)?;
-    html.push_str("</section></main></body></html>");
-
+    if count == 0 {
+        html.push_str("<p class=\"quiet\">No spans captured for this trace.</p>");
+    } else {
+        html.push_str("<ul class=\"span-list\" role=\"list\" aria-label=\"Spans\">");
+        let mut placed = HashSet::with_capacity(count);
+        for (span, prefix, last) in span_branches(stored) {
+            placed.insert(span.id.as_str());
+            // Keep the nearest ancestor guides visible even at narrow widths.
+            let start = prefix.char_indices().rev().nth(11).map_or(0, |(i, _)| i);
+            render_span(
+                &mut html,
+                span,
+                &prefix[start..],
+                if last { "└─" } else { "├─" },
+            )?;
+        }
+        // Older databases can contain spans disconnected from the root.
+        for span in &stored.spans {
+            if !placed.contains(span.id.as_str()) {
+                render_span(&mut html, span, "", "? ")?;
+            }
+        }
+        html.push_str("</ul>");
+    }
+    html.push_str("</section>");
+    if payload_fields(&trace.payload)
+        .iter()
+        .any(|(_, value)| value.is_some())
+    {
+        html.push_str("<section class=\"trace-payload\" aria-labelledby=\"trace-payload\"><h2 id=\"trace-payload\">Trace payload</h2>");
+        for (title, value) in payload_fields(&trace.payload) {
+            if let Some(value) = value {
+                let _ = write!(html, "<details><summary>{title}</summary>");
+                render_json(&mut html, title, value)?;
+                html.push_str("</details>");
+            }
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</main></body></html>");
     Ok(html)
 }
 
-fn render_span_payloads(html: &mut String, spans: &[crate::domain::Span]) -> Result<()> {
-    let spans_with_payload = spans.iter().filter(|span| {
-        span.payload.input.is_some()
-            || span.payload.output.is_some()
-            || span.payload.attributes.is_some()
-            || span.payload.error.is_some()
+fn render_span(html: &mut String, span: &Span, guide: &str, branch: &str) -> Result<()> {
+    let fields = payload_fields(&span.payload);
+    let has_payload = fields.iter().any(|(_, value)| value.is_some());
+    let _ = write!(html, "<li class=\"span {}\">", status_class(&span.status));
+    html.push_str(if has_payload {
+        "<details><summary>"
+    } else {
+        "<div class=\"span-static\">"
     });
-    let mut rendered = false;
-
-    for span in spans_with_payload {
-        if !rendered {
-            html.push_str(
-                "<section class=\"evidence-panel panel\" aria-labelledby=\"span-evidence-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Span evidence</span><h2 id=\"span-evidence-title\">Span payloads</h2></div></div><div class=\"evidence-stack\">",
-            );
-            rendered = true;
-        }
-        html.push_str(&format!("<h3>{}</h3>", html_escape(&span.name)));
-        for (title, value) in [
-            ("Error", &span.payload.error),
-            ("Input", &span.payload.input),
-            ("Output", &span.payload.output),
-            ("Attributes", &span.payload.attributes),
-        ] {
+    let _ = write!(
+        html,
+        "<span class=\"span-line\"><span class=\"branch\" aria-hidden=\"true\">{guide}{branch}</span><strong>{}</strong><span class=\"duration\">{} ms</span>{}</span>",
+        html_escape(&span.name),
+        span.duration_ms,
+        status(&span.status)
+    );
+    if let Some(message) = span.payload.error.as_ref().and_then(|value| {
+        value
+            .as_str()
+            .or_else(|| value.get("message").and_then(Value::as_str))
+    }) {
+        let preview: String = message.chars().take(160).collect();
+        let suffix = if message.chars().nth(160).is_some() {
+            "…"
+        } else {
+            ""
+        };
+        let _ = write!(
+            html,
+            "<span class=\"span-error\">{}{suffix}</span>",
+            html_escape(&preview)
+        );
+    }
+    if has_payload {
+        html.push_str("</summary><div class=\"span-payload\">");
+        for (title, value) in fields {
             if let Some(value) = value {
-                render_json_section(html, title, value, false)?;
+                let _ = write!(html, "<h3>{title}</h3>");
+                render_json(html, title, value)?;
             }
         }
+        html.push_str("</div></details>");
+    } else {
+        html.push_str("</div>");
     }
-
-    if rendered {
-        html.push_str("</div></section>");
-    }
+    html.push_str("</li>");
     Ok(())
 }
 
-fn render_payload_sections(html: &mut String, payload: &Payload) -> Result<()> {
-    html.push_str(
-"<section class=\"evidence-panel panel\" aria-labelledby=\"evidence-title\"><div class=\"console-head compact\"><div><span class=\"section-kicker\">/ Evidence</span><h2 id=\"evidence-title\">Payload evidence</h2></div></div><div class=\"evidence-stack\">",
-);
-
-    let ordered_sections = [
+fn payload_fields(payload: &Payload) -> [(&'static str, &Option<Value>); 4] {
+    [
         ("Error", &payload.error),
         ("Input", &payload.input),
         ("Output", &payload.output),
         ("Attributes", &payload.attributes),
-    ];
-
-    let mut rendered_any = false;
-
-    for (title, value) in ordered_sections {
-        if let Some(value) = value {
-            render_json_section(html, title, value, !rendered_any)?;
-            rendered_any = true;
-        }
-    }
-
-    if !rendered_any {
-        html.push_str("<p class=\"empty-copy\">No payload evidence captured.</p>");
-    }
-
-    html.push_str("</div></section>");
-    Ok(())
+    ]
 }
 
-fn render_json_section(html: &mut String, title: &str, value: &Value, open: bool) -> Result<()> {
+fn render_json(html: &mut String, title: &str, value: &Value) -> Result<()> {
     let json = serde_json::to_string_pretty(value)?;
-    let payload_class = payload_class(title);
-    let open_attr = if open { " open" } else { "" };
-
-    html.push_str(&format!(
-        "<details class=\"evidence-card {payload_class}\"{open_attr}><summary><h2>{}</h2></summary><pre tabindex=\"0\" aria-label=\"{} JSON\">{}</pre></details>",
-        html_escape(title),
-        html_escape(title),
+    let _ = write!(
+        html,
+        "<pre tabindex=\"0\" aria-label=\"{title} JSON\">{}</pre>",
         html_escape(&json)
-    ));
-
+    );
     Ok(())
 }

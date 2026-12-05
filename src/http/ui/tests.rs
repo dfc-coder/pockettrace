@@ -37,14 +37,54 @@ fn trace_for_render(snapshot: &Snapshot, trace_id: &str) -> StoredTrace {
 }
 
 #[test]
+fn ui_distinguishes_empty_store_from_empty_search() {
+    let filter = TraceFilter {
+        q: "absent".into(),
+        ..empty_filter()
+    };
+    let results = render_trace_list(&[], 1, false, &filter);
+    assert!(results.contains("No matching traces"));
+    assert!(!results.contains("No traces captured"));
+    assert!(!results.contains("<form"));
+    let index = render_index_page(&[], 1, false, &filter);
+    let form = index.find("<form").unwrap();
+    let result_region = index.find("id=\"trace-results\"").unwrap();
+    assert!(form < result_region);
+    assert!(index.contains("value=\"absent\""));
+}
+
+#[test]
+fn ui_places_error_with_its_span() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(TRACES_JSON)?;
+    let page = render_trace_page(&trace_for_render(&snapshot, "trace_backend_write"))?;
+    let (_, tree) = page.split_once("id=\"execution-path\"").unwrap();
+    let row = tree
+        .split("<li")
+        .find(|row| row.contains("open_file"))
+        .unwrap();
+    let (row, _) = row.split_once("</li>").unwrap();
+    assert!(row.contains("permission denied"));
+    assert!(row.contains("<details"));
+    assert!(row.contains("os_code"));
+    Ok(())
+}
+
+#[test]
 fn ui_renders_example_trace_tree() -> Result<()> {
     let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
     validate_snapshot(&snapshot)?;
     let page = render_trace_page(&trace_for_render(&snapshot, "trace_1"))?;
-    assert!(page.contains("agent.run 4200ms failed"));
-    assert!(page.contains("├── retrieve_docs 120ms ok"));
-    assert!(page.contains("├── llm.call 3800ms ok"));
-    assert!(page.contains("└── parse_response 14ms failed"));
+    assert!(page.contains("agent.run</h1>"));
+    assert!(page.contains("4200 ms"));
+    let retrieve = page
+        .find("├─</span><strong>retrieve_docs</strong>")
+        .unwrap();
+    let call = page.find("├─</span><strong>llm.call</strong>").unwrap();
+    let parse = page
+        .find("└─</span><strong>parse_response</strong>")
+        .unwrap();
+    assert!(retrieve < call && call < parse);
+    assert!(page[parse..].starts_with("└─</span><strong>parse_response</strong><span class=\"duration\">14 ms</span><span class=\"status status-failed\">failed"));
     Ok(())
 }
 
@@ -60,8 +100,10 @@ fn storage_and_ui_roundtrip() -> Result<()> {
     );
     assert_eq!(store.list_traces(1, 1, &empty_filter())?[0].id, "trace_1");
     let page = render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
-    assert!(page.contains("batch.run 900ms ok"));
-    assert!(page.contains("└── tool.call 220ms ok"));
+    assert!(page.contains("batch.run</h1>"));
+    assert!(page.contains("900 ms"));
+    assert!(page.contains("└─</span><strong>tool.call</strong>"));
+    assert!(page.contains("220 ms"));
     Ok(())
 }
 
@@ -71,12 +113,10 @@ fn ui_pages_render_payload_sections() -> Result<()> {
     let mut store = SqliteStore::open_or_create(&temp_db())?;
     store.import_snapshot(&snapshot)?;
     let trace = render_trace_page(&store.load_trace("trace_bash_rename")?.unwrap())?;
-    assert!(!trace.contains("id=\"detail-search\""));
-    assert!(trace.contains("<details class=\"evidence-card payload-input\" open>"));
-    assert!(!trace.contains("name=\"evidence\""));
-    assert!(trace.contains("<h2>Input</h2>"));
+    assert!(trace.contains("<h2 id=\"trace-payload\">Trace payload</h2>"));
+    assert!(trace.contains("<details><summary>Input</summary>"));
     assert!(trace.contains("notes-draft.md"));
-    assert!(trace.contains("<h2>Output</h2>"));
+    assert!(trace.contains("<details><summary>Output</summary>"));
     Ok(())
 }
 
@@ -100,7 +140,7 @@ fn ui_renders_and_escapes_span_payloads() -> Result<()> {
             duration_ms: 1,
             status: "failed".into(),
             payload: Payload {
-                error: Some(serde_json::json!({ "message": "trace parsing failed" })),
+                error: Some(serde_json::json!({ "message": "trace parsing failed <script>" })),
                 ..Payload::default()
             },
         }],
@@ -108,10 +148,10 @@ fn ui_renders_and_escapes_span_payloads() -> Result<()> {
     let mut store = SqliteStore::open_or_create(&temp_db())?;
     store.import_snapshot(&snapshot)?;
     let page = render_trace_page(&store.load_trace("trace_span_payload")?.unwrap())?;
-    assert!(page.contains("/ Span evidence"));
     assert!(page.contains("&lt;parse&gt;"));
-    assert!(page.contains("trace parsing failed"));
+    assert!(page.contains("trace parsing failed &lt;script&gt;"));
     assert!(!page.contains("<parse>"));
+    assert!(!page.contains("<script>"));
     Ok(())
 }
 
@@ -155,12 +195,12 @@ fn ui_pages_render_traces() -> Result<()> {
     assert!(index.contains("Captured traces"));
     assert!(index.contains("2 traces"));
     assert!(index.contains("trace-row status-failed"));
-    assert!(index.contains("Snapshot contract"));
+    assert!(!index.contains("role=\"listitem\""));
     assert!(index.contains("/traces/trace_1"));
     assert!(index.contains("agent.run"));
     let empty = render_trace_list(&[], 1, false, &empty_filter());
-    assert!(empty.contains("No traces captured."));
-    assert!(empty.contains("/api/snapshots"));
+    assert!(empty.contains("No traces captured"));
+    assert!(empty.contains("pockettrace ingest"));
     let paged = render_trace_list(
         &store.list_traces(1, 0, &empty_filter())?,
         1,
@@ -177,9 +217,8 @@ fn ui_pages_render_traces() -> Result<()> {
     assert_eq!(filtered_traces.len(), 1);
     assert_eq!(filtered_traces[0].id, "trace_1");
     let filtered_html = render_trace_list(&filtered_traces, 1, false, &filtered);
-    assert!(filtered_html.contains("value=\"agent\""));
-    assert!(!filtered_html.contains("name=\"app\""));
-    assert!(!filtered_html.contains("name=\"status\""));
+    assert!(filtered_html.contains("/traces/trace_1"));
+    assert!(!filtered_html.contains("<form"));
     let encoded_filter = TraceFilter {
         app: "api&worker".into(),
         q: "agent&run=one+two".into(),
@@ -196,9 +235,9 @@ fn ui_pages_render_traces() -> Result<()> {
     };
     assert_eq!(store.list_traces(50, 0, &status_search)?[0].id, "trace_1");
     let trace = render_trace_page(&store.load_trace("trace_2")?.unwrap())?;
-    assert!(trace.contains("report-metrics"));
-    assert!(trace.contains("status-pill status-ok\">ok</span>"));
-    assert!(trace.contains("batch.run 900ms ok"));
-    assert!(trace.contains("tool.call 220ms ok"));
+    assert!(trace.contains("trace-meta"));
+    assert!(trace.contains("status status-ok\">ok</span>"));
+    assert!(trace.contains("batch.run</h1>"));
+    assert!(trace.contains("<strong>tool.call</strong><span class=\"duration\">220 ms</span>"));
     Ok(())
 }

@@ -2,7 +2,7 @@ mod tree;
 
 use std::borrow::Cow;
 
-pub(crate) use tree::render_trace_tree_text;
+pub(crate) use tree::{render_trace_tree_text, span_branches};
 
 pub(crate) fn single_line(value: &str) -> Cow<'_, str> {
     if !value.chars().any(char::is_control) {
