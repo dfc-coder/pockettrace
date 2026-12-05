@@ -11,9 +11,12 @@ import tempfile
 import time
 
 
-def request(port, path, method="GET"):
+def request(port, path, method="GET", *, delay=0):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
+        if delay:
+            conn.connect()
+            time.sleep(delay)
         conn.request(method, path, body=b"" if method == "POST" else None)
         response = conn.getresponse()
         assert response.status == 200, (path, response.status)
@@ -44,13 +47,16 @@ def serve(bin_path, cwd, inspect):
                 else:
                     raise RuntimeError(f"Server did not start: {log_path.read_text(encoding='utf-8', errors='replace')}")
                 port = int(match[1])
-                request(port, "/health")
+                # Let the server accept the socket before sending bytes.
+                request(port, "/health", delay=0.15)
                 if inspect:
                     assert "backend.write-user-cache" in request(port, "/?q=permission")
                     detail = request(port, "/traces/trace_backend_write")
                     assert "open_file" in detail and "permission denied" in detail
                 request(port, "/api/shutdown", "POST")
                 assert process.wait(timeout=5) == 0
+            except (OSError, http.client.HTTPException, AssertionError) as error:
+                raise RuntimeError(f"HTTP smoke failed: {log_path.read_text(encoding='utf-8', errors='replace')}") from error
             finally:
                 if process.poll() is None:
                     process.kill()

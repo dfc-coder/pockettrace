@@ -40,6 +40,8 @@ impl HttpRequest {
 }
 
 pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError> {
+    // Winsock can inherit the listener's nonblocking mode; reads use socket timeouts.
+    stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
 
     let deadline = Instant::now() + HTTP_REQUEST_TIMEOUT;
@@ -209,11 +211,26 @@ impl From<std::io::Error> for RequestError {
 #[cfg(test)]
 mod tests {
     use std::{
+        io::Write,
         net::{TcpListener, TcpStream},
-        time::Instant,
+        thread,
+        time::{Duration, Instant},
     };
 
-    use super::{RequestError, set_read_timeout};
+    use super::{RequestError, read_request, set_read_timeout};
+
+    #[test]
+    fn request_reader_uses_blocking_mode_for_an_accepted_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let handler = thread::spawn(move || read_request(&mut server));
+        thread::sleep(Duration::from_millis(50));
+        let sent = client.write_all(b"GET /health HTTP/1.1\r\nHost: localhost:4319\r\n\r\n");
+        assert_eq!(handler.join().unwrap().unwrap().path, "/health");
+        sent.unwrap();
+    }
 
     #[test]
     fn expired_request_deadline_stops_before_reading() {
