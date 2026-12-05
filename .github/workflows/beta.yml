@@ -81,7 +81,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
-          $python = (Get-Command python.exe -CommandType Application).Source
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
           $package = & $python -B scripts/package-beta.py
           $basename = Split-Path -Leaf $package
           $expected = Get-Content -LiteralPath "$package.sha256" -Raw
