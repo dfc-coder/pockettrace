@@ -184,7 +184,12 @@ Routes:
 
 Trace lists support one simple search field:
 
-- `q=<text>` — substring search over trace id, app, trace name, and status.
+- `q=<text>` — literal substring search over the trace id, app, name, status and
+  payload fields (`input`, `output`, `attributes`, `error`), and over each span's
+  name, status and payload fields. Matching ignores ASCII letter case; `%`, `_`
+  and `\` are ordinary characters. The search scans stored text without an
+  index, so its cost grows with the amount of data (measured around 100 ms per
+  250,000 spans).
 
 The backend still accepts `app=<name>` and
 `status=ok|failed|running|unknown` for direct links.
@@ -325,8 +330,8 @@ Use the exported Markdown as a CI artifact only when the payload is safe to shar
 - No auth or multi-user isolation.
 - No public lifecycle/events API beyond the local UI SSE stream.
 - No OpenTelemetry bridge.
-- Filtering/search is intentionally simple: one UI search over trace id, app,
-  name, and status.
+- Filtering/search is intentionally simple: one UI search, a scan without an
+  index (see HTTP API).
 - No query-result cache; repeated reads hit local SQLite directly.
 - Snapshot ingest is local file or HTTP; use the HTTP body limit for
   hostile/untrusted producers.
