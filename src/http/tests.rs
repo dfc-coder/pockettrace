@@ -195,6 +195,18 @@ fn trace_filters_decode_query_values() -> Result<()> {
 }
 
 #[test]
+fn http_search_matches_percent_literally() -> Result<()> {
+    let (addr, _) = start_test_server();
+    let body = r#"{"schema_version":1,"traces":[{"id":"unrelated","name":"unrelated","duration_ms":1,"status":"ok","output":"payload 100 lorem"},{"id":"literal","name":"literal","duration_ms":1,"status":"ok","output":"payload 100%"}],"spans":[]}"#;
+    assert!(post_snapshot(addr, body).starts_with("HTTP/1.1 200 OK"));
+    let response = get(addr, "/?q=100%25");
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    assert!(response.contains("/traces/literal"), "{response}");
+    assert!(!response.contains("/traces/unrelated"), "{response}");
+    Ok(())
+}
+
+#[test]
 fn custom_loopback_port_accepts_matching_host_and_origin() {
     let (addr, _) = start_test_server();
     let request = format!(

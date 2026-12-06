@@ -20,6 +20,17 @@ pub struct TraceFilter {
     pub status: String,
 }
 
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 impl SqliteStore {
     pub fn list_traces(
         &self,
@@ -27,18 +38,18 @@ impl SqliteStore {
         offset: usize,
         filter: &TraceFilter,
     ) -> Result<Vec<TraceSummary>> {
-        let like = format!("%{}%", filter.q);
+        let like = format!("%{}%", escape_like(&filter.q));
         let mut stmt = self.db.prepare(
             "SELECT id, app, name, duration_ms, status FROM traces
              WHERE (?3 = '' OR app = ?3)
                AND (?4 = '' OR status = ?4)
                AND (?5 = ''
-                    OR id LIKE ?6 OR app LIKE ?6 OR name LIKE ?6 OR status LIKE ?6
-                    OR input LIKE ?6 OR output LIKE ?6 OR attributes LIKE ?6 OR error LIKE ?6
+                    OR id LIKE ?6 ESCAPE '\\' OR app LIKE ?6 ESCAPE '\\' OR name LIKE ?6 ESCAPE '\\' OR status LIKE ?6 ESCAPE '\\'
+                    OR input LIKE ?6 ESCAPE '\\' OR output LIKE ?6 ESCAPE '\\' OR attributes LIKE ?6 ESCAPE '\\' OR error LIKE ?6 ESCAPE '\\'
                     OR EXISTS (
                         SELECT 1 FROM spans
                         WHERE spans.trace_id = traces.id
-                          AND (spans.name LIKE ?6 OR spans.status LIKE ?6 OR spans.input LIKE ?6 OR spans.output LIKE ?6 OR spans.attributes LIKE ?6 OR spans.error LIKE ?6)
+                          AND (spans.name LIKE ?6 ESCAPE '\\' OR spans.status LIKE ?6 ESCAPE '\\' OR spans.input LIKE ?6 ESCAPE '\\' OR spans.output LIKE ?6 ESCAPE '\\' OR spans.attributes LIKE ?6 ESCAPE '\\' OR spans.error LIKE ?6 ESCAPE '\\')
                     ))
              ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
         )?;

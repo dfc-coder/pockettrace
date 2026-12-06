@@ -5,8 +5,202 @@ use pockettrace::{
     domain::{Payload, Snapshot, Span, Trace, validate_snapshot},
     storage::{SqliteStore, TraceFilter},
 };
+use serde_json::json;
 
 use support::{MULTI_RUN_JSON, count_rows, snapshot_json, temp_db};
+
+#[test]
+fn list_traces_matches_search_punctuation_literally() -> Result<()> {
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![
+            Trace {
+                id: "percent_unrelated".into(),
+                app: String::new(),
+                name: "percent unrelated".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    output: Some(json!("payload 100 lorem")),
+                    ..Payload::default()
+                },
+            },
+            Trace {
+                id: "percent_literal".into(),
+                app: String::new(),
+                name: "percent literal".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    output: Some(json!("payload 100%")),
+                    ..Payload::default()
+                },
+            },
+            Trace {
+                id: "underscore_unrelated".into(),
+                app: String::new(),
+                name: "axb".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "underscore_literal".into(),
+                app: String::new(),
+                name: "a_b".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "quote".into(),
+                app: String::new(),
+                name: "a \"quoted\" value".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "backslash".into(),
+                app: String::new(),
+                name: r"a\b".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+        ],
+        spans: vec![],
+    };
+    store.import_snapshot(&snapshot)?;
+
+    let search = |q: &str| {
+        store.list_traces(
+            50,
+            0,
+            &TraceFilter {
+                q: q.into(),
+                ..TraceFilter::default()
+            },
+        )
+    };
+    let ids = search("100%")?
+        .into_iter()
+        .map(|trace| trace.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["percent_literal"]);
+    let ids = search("a_b")?
+        .into_iter()
+        .map(|trace| trace.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["underscore_literal"]);
+    let quoted = search("\"")?;
+    assert!(quoted.iter().any(|trace| trace.id == "quote"));
+    let empty_store = SqliteStore::open_or_create(&temp_db())?;
+    assert!(
+        empty_store
+            .list_traces(
+                50,
+                0,
+                &TraceFilter {
+                    q: "\"".into(),
+                    ..TraceFilter::default()
+                },
+            )?
+            .is_empty()
+    );
+    let ids = search(r"a\b")?
+        .into_iter()
+        .map(|trace| trace.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["backslash"]);
+    Ok(())
+}
+
+#[test]
+fn list_traces_keeps_scope_filters_order_and_pagination() -> Result<()> {
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    let mut traces = (0..52)
+        .map(|index| Trace {
+            id: format!("page_{index}"),
+            app: "api".into(),
+            name: "needle query".into(),
+            duration_ms: 1,
+            status: if index == 51 { "failed" } else { "ok" }.into(),
+            payload: Payload::default(),
+        })
+        .collect::<Vec<_>>();
+    traces.push(Trace {
+        id: "span_only".into(),
+        app: "api".into(),
+        name: "other".into(),
+        duration_ms: 1,
+        status: "ok".into(),
+        payload: Payload::default(),
+    });
+    traces.push(Trace {
+        id: "elsewhere".into(),
+        app: "api".into(),
+        name: "different trace marker".into(),
+        duration_ms: 1,
+        status: "ok".into(),
+        payload: Payload::default(),
+    });
+    let spans = vec![
+        Span {
+            id: "span_marker".into(),
+            trace_id: "span_only".into(),
+            parent_span_id: None,
+            name: "plain".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload {
+                output: Some(json!("span payload marker")),
+                ..Payload::default()
+            },
+        },
+        Span {
+            id: "span_id_only_term".into(),
+            trace_id: "page_0".into(),
+            parent_span_id: None,
+            name: "plain".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        },
+    ];
+    store.import_snapshot(&Snapshot {
+        schema_version: 1,
+        traces,
+        spans,
+    })?;
+
+    let matching = |q: &str, status: &str, limit, offset| {
+        store.list_traces(
+            limit,
+            offset,
+            &TraceFilter {
+                q: q.into(),
+                status: status.into(),
+                ..TraceFilter::default()
+            },
+        )
+    };
+    let span_results = matching("marker", "", 50, 0)?;
+    assert_eq!(span_results.len(), 2);
+    assert_eq!(span_results[0].id, "elsewhere");
+    assert_eq!(span_results[1].id, "span_only");
+    assert!(matching("span_id_only_term", "", 50, 0)?.is_empty());
+    assert_eq!(matching("ne", "", 50, 0)?.len(), 50);
+    let failed = matching("query", "failed", 50, 0)?;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].id, "page_51");
+    let newest_first = matching("query", "", 2, 0)?;
+    assert_eq!(newest_first[0].id, "page_51");
+    assert_eq!(newest_first[1].id, "page_50");
+    assert_eq!(matching("query", "", 2, 2)?[0].id, "page_49");
+    Ok(())
+}
 
 #[test]
 fn execution_tree_construction_uses_parent_links() -> Result<()> {

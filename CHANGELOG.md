@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Search treats `%` and `_` literally.
 - The server no longer adds a fixed 50 ms delay to every request.
 - Snapshot imports accept spans in any order and reject cyclic parent links.
 - HTTP request lines and headers are capped while reading, with a total read
