@@ -40,7 +40,7 @@ impl HttpRequest {
 }
 
 pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError> {
-    // Winsock can inherit the listener's nonblocking mode; reads use socket timeouts.
+    // Reads use blocking sockets with timeouts.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
 

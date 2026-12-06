@@ -92,14 +92,16 @@ pub(crate) fn handle_connection(
     }
 
     if request.method == "POST" && request.path == "/api/shutdown" {
-        shutdown.store(true, Ordering::Relaxed);
-        let _ = std::net::TcpStream::connect(bind_address);
-        return write_response(
+        let response = write_response(
             &mut stream,
             "200 OK",
             "text/plain; charset=utf-8",
             "shutting down\n",
         );
+        // Answer first: the wake-up lets the main thread exit the process.
+        shutdown.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(bind_address);
+        return response;
     }
 
     if request.method == "GET" && request.path == "/api/events" {
@@ -152,12 +154,15 @@ pub(crate) fn handle_connection(
             "text/plain; charset=utf-8",
             &format!("conflict: {}\n", reason(&err.to_string())),
         ),
-        Err(_) => write_response(
-            &mut stream,
-            "500 Internal Server Error",
-            "text/plain; charset=utf-8",
-            "internal server error\n",
-        ),
+        Err(err) => {
+            eprintln!("request failed: {err:#}");
+            write_response(
+                &mut stream,
+                "500 Internal Server Error",
+                "text/plain; charset=utf-8",
+                "internal server error\n",
+            )
+        }
     }
 }
 

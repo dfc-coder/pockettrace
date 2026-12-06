@@ -65,10 +65,9 @@ export class Trace {
 
   /** Runs callback and closes the trace, capturing failures from open spans. */
   async run<T>(fn: (trace: Trace) => T | Promise<T>): Promise<T> {
+    let result: T;
     try {
-      const result = await fn(this);
-      if (this.#run.finished === undefined) this.finish("ok");
-      return result;
+      result = await fn(this);
     } catch (error) {
       this.#finishOpenSpans(error);
       if (this.#run.finished === undefined) {
@@ -76,6 +75,8 @@ export class Trace {
       }
       throw error;
     }
+    if (this.#run.finished === undefined) this.finish("ok");
+    return result;
   }
 
   #errorType(error: unknown): string {

@@ -215,7 +215,7 @@ The backend still accepts `app=<name>` and
 
 Malformed requests, malformed JSON and invalid snapshot data return HTTP `400`
 with a bounded one-line reason; conflicting IDs return HTTP `409` with the
-conflicting ID. These reasons never include payload contents. Oversized bodies
+conflicting ID. These reasons never include payload field contents. Oversized bodies
 or headers, unsupported content types, and invalid Host/Origin return generic
 `413`, `415` or `403` errors. Internal errors return generic `500`; details are
 logged server-side.
@@ -245,7 +245,7 @@ The HTTP boundary enforces:
 - Span trees have a maximum root-to-leaf depth of 128.
 - Bounded worker pool with fail-closed `503 Service Unavailable` on saturation.
 - Bounded one-line reasons for invalid snapshots (`400`) and conflicting IDs
-  (`409`), without payload contents; other client-facing failures stay generic.
+  (`409`), without payload field contents; other client-facing failures stay generic.
 
 HTML responses include:
 

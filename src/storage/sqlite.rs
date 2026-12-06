@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use super::schema::{configure_db, init_db};
 
@@ -26,7 +26,9 @@ impl SqliteStore {
 
     pub fn delete_trace(&mut self, id: &str) -> Result<Option<DeleteOutcome>> {
         self.db.pragma_update(None, "secure_delete", true)?;
-        let tx = self.db.transaction()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.pragma_update(None, "defer_foreign_keys", true)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1)",

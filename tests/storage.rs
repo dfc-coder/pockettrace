@@ -121,6 +121,48 @@ fn delete_overwrites_database_and_wal_markers() -> Result<()> {
 }
 
 #[test]
+fn delete_trace_erases_marker_while_connection_stays_open() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let trace = |id: &str, marker: &str, size: usize| Trace {
+        id: id.into(),
+        app: String::new(),
+        name: id.into(),
+        duration_ms: 1,
+        status: "ok".into(),
+        payload: Payload {
+            output: Some(json!(format!("{marker}{}", "x".repeat(size)))),
+            ..Payload::default()
+        },
+    };
+    store.import_snapshot(&Snapshot {
+        schema_version: 1,
+        traces: vec![
+            trace("gone_small", "ROW_MARKER_small_", 10),
+            trace("gone_large", "ROW_MARKER_large_", 60 * 1024),
+            trace("kept", "ROW_MARKER_kept_", 10),
+        ],
+        spans: vec![],
+    })?;
+    assert!(store.delete_trace("gone_small")?.unwrap().wal_truncated);
+    assert!(store.delete_trace("gone_large")?.unwrap().wal_truncated);
+    // The store stays open: the WAL must have been truncated by the delete itself.
+    let mut files = std::fs::read(&db_path)?;
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap().to_string_lossy()
+    ));
+    if wal.exists() {
+        files.extend(std::fs::read(&wal)?);
+    }
+    let contains = |needle: &[u8]| files.windows(needle.len()).any(|window| window == needle);
+    assert!(!contains(b"ROW_MARKER_small_"));
+    assert!(!contains(b"ROW_MARKER_large_"));
+    assert!(contains(b"ROW_MARKER_kept_"));
+    Ok(())
+}
+
+#[test]
 fn delete_with_reader_does_not_require_wal_truncation() -> Result<()> {
     let db_path = temp_db();
     let mut store = SqliteStore::open_or_create(&db_path)?;

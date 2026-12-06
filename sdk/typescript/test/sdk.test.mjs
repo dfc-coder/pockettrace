@@ -64,6 +64,21 @@ test("run fails open spans and trace on exception, but normal completion stays s
 
   const strict = new Trace("run strict");
   await assert.rejects(strict.run(() => { strict.span("unfinished"); }), /trace has unfinished spans/);
+  // Normal path: the trace is left unfinished and the open span is not marked failed.
+  assert.throws(() => strict.snapshot());
+});
+
+test("withSpan finishes ok by itself, links parents, and run finishes the trace ok", async () => {
+  const trace = new Trace("scoped ok");
+  await trace.run(async t => {
+    await t.withSpan("outer", async outer => {
+      assert.equal(await t.withSpan("inner", () => "done", outer), "done");
+    });
+  });
+  const doc = JSON.parse(trace.snapshot());
+  assert.deepEqual(doc.spans.map(span => span.status), ["ok", "ok"]);
+  assert.equal(doc.spans[1].parent_span_id, doc.spans[0].id);
+  assert.equal(doc.traces[0].status, "ok");
 });
 
 test("send errors include bounded response reasons and preserve empty-body wording", async () => {
