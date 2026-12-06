@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 
 use crate::{
     domain::{Snapshot, validate_snapshot},
-    storage::{SqliteStore, TraceFilter},
+    storage::{ConflictError, SqliteStore, TraceFilter},
 };
 
 use super::{
@@ -115,18 +115,29 @@ pub(crate) fn handle_connection(
     }
 
     let snapshot = if request.method == "POST" && request.path == "/api/snapshots" {
-        match serde_json::from_slice::<Snapshot>(&request.body) {
-            Ok(snapshot) if validate_snapshot(&snapshot).is_ok() => Some(snapshot),
-            _ => {
+        let parsed = serde_json::from_slice::<Snapshot>(&request.body);
+        let snapshot = match parsed {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
                 eprintln!("ingest rejected: invalid snapshot");
                 return write_response(
                     &mut stream,
                     "400 Bad Request",
                     "text/plain; charset=utf-8",
-                    "bad request\n",
+                    &format!("bad request: {}\n", reason(&err.to_string())),
                 );
             }
+        };
+        if let Err(err) = validate_snapshot(&snapshot) {
+            eprintln!("ingest rejected: invalid snapshot");
+            return write_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                &format!("bad request: {}\n", reason(&err.to_string())),
+            );
         }
+        Some(snapshot)
     } else {
         None
     };
@@ -135,6 +146,12 @@ pub(crate) fn handle_connection(
         Ok((status, content_type, body)) => {
             write_response(&mut stream, status, content_type, &body)
         }
+        Err(err) if err.downcast_ref::<ConflictError>().is_some() => write_response(
+            &mut stream,
+            "409 Conflict",
+            "text/plain; charset=utf-8",
+            &format!("conflict: {}\n", reason(&err.to_string())),
+        ),
         Err(_) => write_response(
             &mut stream,
             "500 Internal Server Error",
@@ -142,6 +159,26 @@ pub(crate) fn handle_connection(
             "internal server error\n",
         ),
     }
+}
+
+fn reason(message: &str) -> String {
+    message
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn host_allowed(host: &str, bind_address: SocketAddr) -> bool {

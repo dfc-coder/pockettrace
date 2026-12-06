@@ -1,10 +1,32 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::params;
 use serde_json::Value;
+use std::fmt;
 
 use crate::domain::{Payload, Snapshot, validate_snapshot};
 
 use super::SqliteStore;
+
+#[derive(Debug)]
+pub struct ConflictError(String);
+
+impl ConflictError {
+    fn trace(id: &str) -> Self {
+        Self(format!("conflicting trace id: {id}"))
+    }
+
+    fn span(id: &str) -> Self {
+        Self(format!("conflicting span id: {id}"))
+    }
+}
+
+impl fmt::Display for ConflictError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConflictError {}
 
 impl SqliteStore {
     pub fn import_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
@@ -52,7 +74,7 @@ impl SqliteStore {
                     |row| row.get(0),
                 )?;
                 if !matches_existing {
-                    bail!("conflicting trace id: {}", trace.id);
+                    return Err(ConflictError::trace(&trace.id).into());
                 }
             }
         }
@@ -96,7 +118,7 @@ impl SqliteStore {
                     |row| row.get(0),
                 )?;
                 if !matches_existing {
-                    bail!("conflicting span id: {}", span.id);
+                    return Err(ConflictError::span(&span.id).into());
                 }
             }
         }

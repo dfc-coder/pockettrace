@@ -30,6 +30,145 @@ fn http_body_imports_snapshot() -> Result<()> {
 }
 
 #[test]
+fn rejects_name_over_limit_with_reason() {
+    let (addr, _) = start_test_server();
+    let body = format!(
+        r#"{{"schema_version":1,"traces":[{{"id":"t","name":"{}","duration_ms":1,"status":"ok"}}],"spans":[]}}"#,
+        "n".repeat(201)
+    );
+    let response = post_snapshot(addr, &body);
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(
+        response.contains("trace name is too long: max 200"),
+        "{response}"
+    );
+}
+
+#[test]
+fn rejects_missing_status_with_field_name() {
+    let (addr, _) = start_test_server();
+    let response = post_snapshot(
+        addr,
+        r#"{"schema_version":1,"traces":[{"id":"t","name":"n","duration_ms":1}],"spans":[]}"#,
+    );
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(response.contains("status"), "{response}");
+}
+
+#[test]
+fn reason_does_not_echo_payload_content() {
+    let (addr, _) = start_test_server();
+    let body = format!(
+        r#"{{"schema_version":1,"traces":[{{"id":"t","name":"{}","duration_ms":1,"status":"ok","input":"SECRET_MARKER_8f3a"}}],"spans":[{{"id":"s","trace_id":"t","name":"s","duration_ms":1,"status":"ok","input":"SECRET_MARKER_8f3a"}}]}}"#,
+        "n".repeat(201)
+    );
+    let response = post_snapshot(addr, &body);
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(!response.contains("SECRET_MARKER_8f3a"), "{response}");
+}
+
+#[test]
+fn reason_is_one_line_and_bounded() {
+    let (addr, _) = start_test_server();
+    let body = format!(
+        r#"{{"schema_version":1,"traces":[{{"id":"t","name":"n","duration_ms":"{}","status":"ok"}}],"spans":[]}}"#,
+        "d".repeat(5000)
+    );
+    let response = post_snapshot(addr, &body);
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    let reason = body.strip_prefix("bad request: ").unwrap();
+    assert!(reason.ends_with('\n'));
+    let line = reason.trim_end_matches('\n');
+    assert!(
+        line.chars().count() <= 200,
+        "{} chars",
+        line.chars().count()
+    );
+    assert!(!line.contains('\n') && !line.contains('\r'));
+    assert!(!line.chars().any(char::is_control));
+}
+
+#[test]
+fn conflicting_trace_returns_409_and_stores_nothing() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let first = r#"{"schema_version":1,"traces":[{"id":"trace_conflict","name":"original","duration_ms":1,"status":"ok"}],"spans":[]}"#;
+    assert!(post_snapshot(addr, first).starts_with("HTTP/1.1 200 OK"));
+    let changed = first.replace("original", "changed");
+    let response = post_snapshot(addr, &changed);
+    assert!(response.starts_with("HTTP/1.1 409 Conflict"), "{response}");
+    assert!(response.contains("trace_conflict"));
+    assert_eq!(
+        SqliteStore::open(&db_path)?
+            .load_trace("trace_conflict")?
+            .unwrap()
+            .trace
+            .name,
+        "original"
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_span_returns_409() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let first = r#"{"schema_version":1,"traces":[{"id":"t","name":"n","duration_ms":1,"status":"ok"}],"spans":[{"id":"s","trace_id":"t","name":"original","duration_ms":1,"status":"ok"}]}"#;
+    assert!(post_snapshot(addr, first).starts_with("HTTP/1.1 200 OK"));
+    let changed = first.replace("original", "changed");
+    let response = post_snapshot(addr, &changed);
+    assert!(response.starts_with("HTTP/1.1 409 Conflict"), "{response}");
+    assert!(response.contains("span id: s"), "{response}");
+    let db = rusqlite::Connection::open(db_path)?;
+    let name = db.query_row("SELECT name FROM spans WHERE id = 's'", [], |row| {
+        row.get::<_, String>(0)
+    })?;
+    assert_eq!(name, "original");
+    Ok(())
+}
+
+#[test]
+fn conflict_is_atomic_across_the_snapshot() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let existing = r#"{"schema_version":1,"traces":[{"id":"old","name":"original","duration_ms":1,"status":"ok"}],"spans":[]}"#;
+    assert!(post_snapshot(addr, existing).starts_with("HTTP/1.1 200 OK"));
+    let attempt = r#"{"schema_version":1,"traces":[{"id":"new","name":"new","duration_ms":1,"status":"ok"},{"id":"old","name":"changed","duration_ms":1,"status":"ok"}],"spans":[]}"#;
+    assert!(post_snapshot(addr, attempt).starts_with("HTTP/1.1 409 Conflict"));
+    assert!(SqliteStore::open(&db_path)?.load_trace("new")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn identical_replay_returns_200_without_new_rows() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    let snapshot = snapshot_json(88);
+    assert!(post_snapshot(addr, &snapshot).starts_with("HTTP/1.1 200 OK"));
+    let traces = count_rows(&db_path, "traces")?;
+    let spans = count_rows(&db_path, "spans")?;
+    assert!(post_snapshot(addr, &snapshot).starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(count_rows(&db_path, "traces")?, traces);
+    assert_eq!(count_rows(&db_path, "spans")?, spans);
+    Ok(())
+}
+
+#[test]
+fn non_conflict_storage_failure_returns_generic_500() {
+    let db_path = crate::testing::temp_db();
+    let directory = db_path.parent().unwrap().to_path_buf();
+    let (addr, _, handle) = start_joinable_server(&directory);
+    let response = post_snapshot(addr, &snapshot_json(90));
+    assert!(response.starts_with("HTTP/1.1 500 Internal Server Error"));
+    assert_eq!(
+        response.split_once("\r\n\r\n").unwrap().1,
+        "internal server error\n"
+    );
+    assert!(!response.contains(directory.to_str().unwrap()));
+    let _ = http_request(
+        addr,
+        &format!("POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n"),
+    );
+    handle.join().unwrap();
+}
+
+#[test]
 fn trace_filters_decode_query_values() -> Result<()> {
     let (addr, db_path) = start_test_server();
     let mut store = SqliteStore::open_or_create(&db_path)?;
