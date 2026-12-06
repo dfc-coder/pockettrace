@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- Spans at the same level are shown in snapshot (creation) order instead of by
+  id, in the inspector, `tree` and `export`.
 - Search treats `%` and `_` literally.
 - The server no longer adds a fixed 50 ms delay to every request.
 - Snapshot imports accept spans in any order and reject cyclic parent links.

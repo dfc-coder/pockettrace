@@ -78,9 +78,6 @@ impl ExecutionTree {
                 .or_default()
                 .push(run);
         }
-        for children in by_parent.values_mut() {
-            children.sort_by(|a, b| a.id.cmp(&b.id));
-        }
         Self {
             trace,
             roots: build_run_nodes(&by_parent, None),

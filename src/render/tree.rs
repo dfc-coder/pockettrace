@@ -13,9 +13,6 @@ pub(crate) fn span_branches(stored: &StoredTrace) -> impl Iterator<Item = (&Span
             .or_default()
             .push(span);
     }
-    for spans in children.values_mut() {
-        spans.sort_by_key(|span| span.id.as_str());
-    }
 
     let mut pending = Vec::new();
     if let Some(roots) = children.get(&None) {

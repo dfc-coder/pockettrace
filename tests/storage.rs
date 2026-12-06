@@ -774,3 +774,98 @@ fn cli_quickstart_works_end_to_end() -> Result<()> {
     assert!(pockettrace::cli::usage_text().contains("export <trace-id>"));
     Ok(())
 }
+
+fn ordered_spans_snapshot() -> Snapshot {
+    let span = |id: &str, parent: Option<&str>| Span {
+        id: id.into(),
+        trace_id: "trace_order".into(),
+        parent_span_id: parent.map(str::to_owned),
+        name: format!("step_{id}"),
+        duration_ms: 1,
+        status: "ok".into(),
+        payload: Payload::default(),
+    };
+    Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "trace_order".into(),
+            app: String::new(),
+            name: "span order".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        // Creation order on purpose differs from id order.
+        spans: vec![
+            span("root", None),
+            span("z", Some("root")),
+            span("a", Some("root")),
+            span("m", Some("root")),
+            span("y", Some("z")),
+            span("b", Some("z")),
+        ],
+    }
+}
+
+fn names_in_order(text: &str) -> Vec<&str> {
+    text.split_whitespace()
+        .filter(|word| word.starts_with("step_") || *word == "root")
+        .collect()
+}
+
+#[test]
+fn spans_keep_snapshot_order_across_store_tree_and_export() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&ordered_spans_snapshot())?;
+
+    let loaded = store.load_trace("trace_order")?.unwrap();
+    let ids: Vec<_> = loaded.spans.iter().map(|span| span.id.as_str()).collect();
+    assert_eq!(ids, ["root", "z", "a", "m", "y", "b"]);
+
+    let expected = [
+        "step_root",
+        "step_z",
+        "step_y",
+        "step_b",
+        "step_a",
+        "step_m",
+    ];
+    let tree = pockettrace::cli::tree_text(&db_path, "trace_order")?;
+    assert_eq!(names_in_order(&tree)[1..], expected[1..]);
+    let markdown = pockettrace::cli::export_markdown(&db_path, "trace_order")?;
+    let in_markdown: Vec<_> = markdown
+        .lines()
+        .filter_map(|line| {
+            line.split_whitespace()
+                .find(|word| word.starts_with("step_"))
+        })
+        .collect();
+    assert_eq!(in_markdown, expected);
+    Ok(())
+}
+
+#[test]
+fn replay_with_reordered_spans_keeps_the_first_order() -> Result<()> {
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    store.import_snapshot(&ordered_spans_snapshot())?;
+    let mut reordered = ordered_spans_snapshot();
+    reordered.spans.reverse();
+    store.import_snapshot(&reordered)?;
+    let loaded = store.load_trace("trace_order")?.unwrap();
+    let ids: Vec<_> = loaded.spans.iter().map(|span| span.id.as_str()).collect();
+    assert_eq!(ids, ["root", "z", "a", "m", "y", "b"]);
+    Ok(())
+}
+
+#[test]
+fn spans_keep_snapshot_order_after_delete_all_and_reimport() -> Result<()> {
+    let mut store = SqliteStore::open_or_create(&temp_db())?;
+    store.import_snapshot(&ordered_spans_snapshot())?;
+    store.delete_all()?;
+    store.import_snapshot(&ordered_spans_snapshot())?;
+    let loaded = store.load_trace("trace_order")?.unwrap();
+    let ids: Vec<_> = loaded.spans.iter().map(|span| span.id.as_str()).collect();
+    assert_eq!(ids, ["root", "z", "a", "m", "y", "b"]);
+    Ok(())
+}

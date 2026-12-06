@@ -54,6 +54,8 @@ Optional:
 - snapshots validate before persistence
 - traces and spans normalize into execution trees for local inspection
 - stored traces remain indexable in embedded SQLite
+- spans at the same level are shown in the order they appear in the snapshot
+  (the first import wins); the SDKs list spans in creation order
 
 ### Limits summary
 
