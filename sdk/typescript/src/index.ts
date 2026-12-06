@@ -98,9 +98,32 @@ export async function send(snapshot: string, port = 4319): Promise<void> {
     req.once("error", () => reject(new Error("PocketTrace request failed")));
     req.once("response", response => {
       const status = response.statusCode;
-      response.destroy();
-      if (status === 200) resolve();
-      else reject(new Error(`PocketTrace returned HTTP ${status}`));
+      if (status === 200) {
+        response.destroy();
+        resolve();
+        return;
+      }
+      let body = Buffer.alloc(0);
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        response.destroy();
+        const reason = body.toString("utf8").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 200);
+        const message = `PocketTrace returned HTTP ${status}`;
+        reject(new Error(reason ? `${message}: ${reason}` : message));
+      };
+      response.on("data", chunk => {
+        const remaining = 512 - body.length;
+        if (remaining > 0) body = Buffer.concat([body, chunk.subarray(0, remaining)]);
+        if (body.length === 512) finish();
+      });
+      response.once("end", finish);
+      response.once("error", () => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("PocketTrace request failed"));
+      });
     });
     req.end(snapshot);
   });

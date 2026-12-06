@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const DefaultPort uint16 = 4319
@@ -166,7 +169,24 @@ func Send(snapshot []byte, port uint16) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("PocketTrace returned HTTP %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		reason := strings.ToValidUTF8(string(body), "�")
+		reason = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, reason)
+		reason = strings.TrimSpace(reason)
+		runes := []rune(reason)
+		if len(runes) > 200 {
+			reason = string(runes[:200])
+		}
+		message := fmt.Sprintf("PocketTrace returned HTTP %d", resp.StatusCode)
+		if reason != "" {
+			message += ": " + reason
+		}
+		return fmt.Errorf("%s", message)
 	}
 	return nil
 }

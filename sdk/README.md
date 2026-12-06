@@ -52,7 +52,10 @@ larger than 1 MiB before sending. The collector remains the authority for field
 limits, span relationships and snapshot validation. HTTP `200` means the
 snapshot was accepted; a timeout may mean the commit succeeded but its response
 was lost. Keep the same serialized bytes and IDs if you explicitly try again.
-Sending the same IDs with changed contents is a conflict, not an update.
+Sending the same IDs with changed contents is a conflict, not an update. A
+validation rejection returns HTTP `400`; changed contents for an existing ID
+return `409`. SDK send errors include the bounded server reason for these
+responses; transport failures keep their generic error.
 
 For feedback, include the SDK language and versions, your OS, and a safe
 example. Do not attach unreviewed payloads, snapshots, or SQLite files; see

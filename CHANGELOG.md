@@ -4,10 +4,17 @@
 
 ### Added
 
+- Invalid ingest rejections return a bounded reason with HTTP `400`; conflicts
+  return HTTP `409` instead of `500`.
 - Source SDKs for Python, TypeScript (Node.js), Go and Rust: explicit trace and
   span timing, immutable snapshot contents after completion, and local ingest.
 - SDK examples and tests that import a nested failed span and verify inspection
   and Markdown export against the release binary on both CI targets.
+
+### Changed
+
+- SDK send errors include the bounded server reason; Rust SDK `SdkError` is no
+  longer `Copy`.
 
 ### Fixed
 

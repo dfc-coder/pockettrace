@@ -9,6 +9,16 @@
 - `duplicate trace id` / `duplicate span id` — fix the source data.
 - `missing trace_id` / `missing parent_span_id` — a reference is missing.
 
+## HTTP 400: invalid snapshot
+
+- Read the one-line reason in the response to identify the validation failure.
+- `pockettrace validate <file>` reports the same validation message locally.
+
+## HTTP 409: conflicting ID
+
+- A trace or span ID already exists with different contents; conflicts are not updates.
+- Keep the same serialized bytes and IDs when retrying a send.
+
 ## Missing DB or no traces
 
 - Run `pockettrace ingest <file>` first.

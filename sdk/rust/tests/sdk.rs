@@ -74,6 +74,70 @@ fn sends_only_to_the_ingest_route_and_returns_redirect_status() {
 }
 
 #[test]
+fn send_errors_include_bounded_response_reasons() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    let cases = [
+        (
+            400,
+            "bad request: trace name is too long: max 200\n".to_string(),
+            "trace name is too long".to_string(),
+        ),
+        (
+            409,
+            "conflict: conflicting trace id: abc\n".to_string(),
+            "abc".to_string(),
+        ),
+        (400, "x".repeat(300), "x".repeat(200)),
+        (
+            500,
+            String::new(),
+            "PocketTrace returned HTTP 500".to_string(),
+        ),
+    ];
+    for (status, body, expected) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut request_body = [0; 2];
+            reader.read_exact(&mut request_body).unwrap();
+            drop(reader);
+            write!(
+                stream,
+                "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let error = send(b"{}", port).unwrap_err().to_string();
+        assert!(error.contains(&format!("PocketTrace returned HTTP {status}")));
+        assert!(error.contains(&expected), "unexpected error: {error}");
+        if expected.len() == 200 {
+            let reason = error.rsplit_once(": ").unwrap().1;
+            assert_eq!(reason.chars().count(), 200);
+        }
+        if status == 500 {
+            assert_eq!(error, expected);
+        }
+        worker.join().unwrap();
+    }
+}
+
+#[test]
 fn transport_reports_connection_failure_and_size_limit() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

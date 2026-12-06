@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     fmt,
+    io::Read,
     time::{Duration, Instant},
 };
 
@@ -13,14 +14,17 @@ use uuid::Uuid;
 pub const DEFAULT_PORT: u16 = 4319;
 const LIMIT: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SdkError(&'static str, Option<u16>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkError(&'static str, Option<u16>, Option<String>);
 
 impl fmt::Display for SdkError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.0)?;
         if let Some(status) = self.1 {
             write!(formatter, " {status}")?;
+        }
+        if let Some(reason) = &self.2 {
+            write!(formatter, ": {reason}")?;
         }
         Ok(())
     }
@@ -30,7 +34,7 @@ impl Error for SdkError {}
 
 type Result<T> = std::result::Result<T, SdkError>;
 fn invalid(message: &'static str) -> SdkError {
-    SdkError(message, None)
+    SdkError(message, None, None)
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -236,7 +240,32 @@ pub fn send(snapshot: &[u8], port: u16) -> Result<()> {
         .map_err(|_| invalid("PocketTrace request failed"))?;
     let status = response.status().as_u16();
     if status != 200 {
-        return Err(SdkError("PocketTrace returned HTTP", Some(status)));
+        let mut body = Vec::new();
+        let _ = response
+            .into_body()
+            .into_reader()
+            .take(512)
+            .read_to_end(&mut body);
+        let reason: String = String::from_utf8_lossy(&body)
+            .chars()
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        let reason = if reason.is_empty() {
+            None
+        } else {
+            Some(reason)
+        };
+        return Err(SdkError("PocketTrace returned HTTP", Some(status), reason));
     }
     Ok(())
 }

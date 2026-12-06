@@ -27,6 +27,44 @@ class Tests(unittest.TestCase):
         self.assertEqual(doc["spans"][1]["error"], {"message": "synthetic"})
         self.assertEqual(doc["traces"][0]["status"], "failed")
 
+    def test_send_includes_bounded_response_reason(self):
+        cases = [
+            (400, "bad request: trace name is too long: max 200\n", "400", "trace name is too long"),
+            (409, "conflict: conflicting trace id: abc\n", "409", "abc"),
+            (400, "x" * 300, "400", "x" * 200),
+            (500, "", "500", "PocketTrace returned HTTP 500"),
+        ]
+        for status, body, status_text, reason in cases:
+            with self.subTest(status=status, body_length=len(body)):
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        self.rfile.read(int(self.headers["Content-Length"]))
+                        self.send_response(status)
+                        self.end_headers()
+                        self.wfile.write(body.encode())
+
+                    def log_message(self, *_):
+                        pass
+
+                with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+                    worker = threading.Thread(
+                        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+                    )
+                    worker.start()
+                    try:
+                        with self.assertRaises(SendError) as raised:
+                            send(b"{}", port=server.server_port)
+                        message = str(raised.exception)
+                        self.assertIn(status_text, message)
+                        self.assertIn(reason, message)
+                        if status == 400 and len(body) == 300:
+                            self.assertEqual(message.rsplit(": ", 1)[1], "x" * 200)
+                        if status == 500:
+                            self.assertEqual(message, "PocketTrace returned HTTP 500")
+                    finally:
+                        server.shutdown()
+                        worker.join()
+
     def test_local_http_and_no_redirects(self):
         hits = []
 
@@ -54,7 +92,7 @@ class Tests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
-        with self.assertRaises(SendError):
+        with self.assertRaisesRegex(SendError, "^PocketTrace request failed$"):
             send(b"{}", port=port)
 
 

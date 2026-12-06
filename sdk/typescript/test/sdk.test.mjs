@@ -23,6 +23,34 @@ test("closed snapshots preserve nested spans", () => {
   assert.equal(doc.traces[0].status, "failed");
 });
 
+test("send errors include bounded response reasons and preserve empty-body wording", async () => {
+  const cases = [
+    [400, "bad request: trace name is too long: max 200\n", "400", "trace name is too long"],
+    [409, "conflict: conflicting trace id: abc\n", "409", "abc"],
+    [400, "x".repeat(300), "400", "x".repeat(200)],
+    [500, "", "500", "PocketTrace returned HTTP 500"],
+  ];
+  for (const [status, body, statusText, reason] of cases) {
+    const server = createServer((request, response) => {
+      request.resume();
+      response.writeHead(status).end(body);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      await assert.rejects(send("{}", server.address().port), error => {
+        assert.match(error.message, new RegExp(statusText));
+        assert.ok(error.message.includes(reason));
+        if (body.length === 300) assert.equal(error.message.split(": ").at(-1), "x".repeat(200));
+        if (status === 500) assert.equal(error.message, "PocketTrace returned HTTP 500");
+        return true;
+      });
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+});
+
 test("sends only to the local ingestion path without redirects", async () => {
   const calls = [];
   const server = createServer(async (request, response) => {

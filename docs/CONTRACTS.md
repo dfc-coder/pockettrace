@@ -113,3 +113,18 @@ with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 - `POST /api/snapshots` ingests one snapshot JSON document.
 - content type: `application/json`
 - ingest is local-first and bounded by the HTTP request limits
+
+#### Ingest status codes
+
+| Status | Meaning | Response body |
+| --- | --- | --- |
+| `200` | Snapshot accepted, including an identical replay | `ok\n` |
+| `400` | Malformed or invalid snapshot | `bad request: <reason>\n` |
+| `409` | Trace or span ID conflicts with stored contents | `conflict: <message>\n` |
+| `413` | Request body exceeds 1 MiB | Generic |
+| `415` | Unsupported content type | Generic |
+| `403` | Host or Origin is not allowed | Generic |
+| `500` | Unexpected server failure | `internal server error\n` |
+
+The `400` reason and `409` message are one line and at most 200 characters.
+They never include snapshot payload contents. Other status bodies stay generic.

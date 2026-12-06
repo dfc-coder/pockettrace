@@ -2,6 +2,7 @@
 
 from http.client import HTTPConnection, HTTPException
 import json
+import unicodedata
 from time import monotonic_ns
 from uuid import uuid4
 
@@ -102,10 +103,17 @@ def send(snapshot, *, port=DEFAULT_PORT):
             "Content-Type": "application/json", "Content-Length": str(len(snapshot)),
             "Connection": "close",
         })
-        status = conn.getresponse().status
+        response = conn.getresponse()
+        status = response.status
+        response_body = response.read(512) if status != 200 else b""
     except (OSError, HTTPException):
         raise SendError("PocketTrace request failed") from None
     finally:
         conn.close()
     if status != 200:
-        raise SendError(f"PocketTrace returned HTTP {status}")
+        reason = "".join(
+            " " if unicodedata.category(char) == "Cc" else char
+            for char in response_body.decode("utf-8", errors="replace")
+        ).strip()[:200]
+        message = f"PocketTrace returned HTTP {status}"
+        raise SendError(f"{message}: {reason}" if reason else message)

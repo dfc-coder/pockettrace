@@ -7,7 +7,7 @@ application runs. It reads trace files, ingests run snapshots, normalizes them
 into execution trees, stores them in SQLite, and serves a small local UI.
 
 PocketTrace follows an OWASP-informed local security baseline: bounded request
-handling, strict snapshot validation, generic HTTP error responses, restrictive
+handling, strict snapshot validation, bounded ingest reasons, restrictive
 security headers, and dependency auditing before release. It is not a formally
 certified OWASP-compliant product.
 
@@ -194,9 +194,12 @@ The backend still accepts `app=<name>` and
 - `application/json`
 - `application/json; charset=utf-8`
 
-Malformed requests, malformed JSON, invalid snapshot data, invalid Host/Origin,
-and oversized bodies/headers return controlled generic HTTP errors. Internal
-errors return a generic body; details are logged server-side.
+Malformed requests, malformed JSON and invalid snapshot data return HTTP `400`
+with a bounded one-line reason; conflicting IDs return HTTP `409` with the
+conflicting ID. These reasons never include payload contents. Oversized bodies
+or headers, unsupported content types, and invalid Host/Origin return generic
+`413`, `415` or `403` errors. Internal errors return generic `500`; details are
+logged server-side.
 
 ## Local security model
 
@@ -222,7 +225,8 @@ The HTTP boundary enforces:
   and at most one queued refresh notification per SSE connection.
 - Span trees have a maximum root-to-leaf depth of 128.
 - Bounded worker pool with fail-closed `503 Service Unavailable` on saturation.
-- Generic client-facing error bodies.
+- Bounded one-line reasons for invalid snapshots (`400`) and conflicting IDs
+  (`409`), without payload contents; other client-facing failures stay generic.
 
 HTML responses include:
 

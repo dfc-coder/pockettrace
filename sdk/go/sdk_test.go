@@ -65,6 +65,42 @@ func TestTrace(t *testing.T) {
 	}
 }
 
+func TestSendIncludesBoundedResponseReasons(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusBadRequest, "bad request: trace name is too long: max 200\n", "trace name is too long"},
+		{http.StatusConflict, "conflict: conflicting trace id: abc\n", "abc"},
+		{http.StatusBadRequest, strings.Repeat("x", 300), strings.Repeat("x", 200)},
+		{http.StatusInternalServerError, "", "PocketTrace returned HTTP 500"},
+	}
+	for _, tc := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		_, rawPort, _ := net.SplitHostPort(server.Listener.Addr().String())
+		port, _ := strconv.ParseUint(rawPort, 10, 16)
+		err := Send([]byte("{}"), uint16(port))
+		server.Close()
+		statusText := "PocketTrace returned HTTP " + strconv.Itoa(tc.status)
+		if err == nil || !strings.Contains(err.Error(), statusText) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("status %d: expected error containing %q and %q, got %v", tc.status, statusText, tc.want, err)
+		}
+		if tc.status == http.StatusBadRequest && len(tc.body) == 300 {
+			constPrefix := "PocketTrace returned HTTP 400: "
+			if err == nil || len(strings.TrimPrefix(err.Error(), constPrefix)) != 200 {
+				t.Errorf("long reason was not truncated to 200 characters: %v", err)
+			}
+		}
+		if tc.status == http.StatusInternalServerError && (err == nil || err.Error() != tc.want) {
+			t.Errorf("empty body error = %v, want %q", err, tc.want)
+		}
+	}
+}
+
 func TestSend(t *testing.T) {
 	calls := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -89,7 +125,7 @@ func TestSend(t *testing.T) {
 		t.Fatal("unexpected requests")
 	}
 	server.Close()
-	if err := Send([]byte("{}"), uint16(port)); err == nil {
-		t.Fatal("expected transport error")
+	if err := Send([]byte("{}"), uint16(port)); err == nil || err.Error() != "PocketTrace request failed" {
+		t.Fatalf("expected generic transport error, got %v", err)
 	}
 }
