@@ -1,13 +1,19 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
 use crate::{
     config,
     domain::{Payload, Snapshot, Trace},
+    http::worker_pool,
     storage::SqliteStore,
+    storage::TraceFilter,
     testing::{
         count_rows, get, http_request, post_snapshot, read_until, snapshot_json, start_test_server,
     },
@@ -334,6 +340,95 @@ fn index_page_has_local_reactive_asset_and_partial() {
     assert!(partial.contains("/traces/trace_1"));
     assert!(partial.contains("trace-row status-ok"));
     assert!(!partial.contains("<form"));
+}
+
+fn start_joinable_server(
+    db_path: &std::path::Path,
+) -> (
+    std::net::SocketAddr,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let thread_shutdown = Arc::clone(&shutdown);
+    let path = db_path.to_path_buf();
+    let handle = std::thread::spawn(move || {
+        worker_pool::run_server(listener, path, thread_shutdown).unwrap();
+    });
+    (addr, shutdown, handle)
+}
+
+#[test]
+fn health_median_latency_is_low() {
+    let (addr, _) = start_test_server();
+    let mut latencies = (0..20)
+        .map(|_| {
+            let started = Instant::now();
+            assert!(get(addr, "/health").starts_with("HTTP/1.1 200 OK"));
+            started.elapsed()
+        })
+        .collect::<Vec<_>>();
+    latencies.sort_unstable();
+    assert!(
+        latencies[latencies.len() / 2] < Duration::from_millis(20),
+        "median health latency: {:?}",
+        latencies[latencies.len() / 2]
+    );
+}
+
+#[test]
+fn shutdown_exits_promptly_and_database_survives_restart() -> Result<()> {
+    let db_path = crate::testing::temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&Snapshot {
+        schema_version: 1,
+        traces: vec![Trace {
+            id: "shutdown_trace".into(),
+            app: "test".into(),
+            name: "before shutdown".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload::default(),
+        }],
+        spans: vec![],
+    })?;
+    drop(store);
+
+    let (addr, shutdown, handle) = start_joinable_server(&db_path);
+    let response = http_request(
+        addr,
+        &format!("POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n"),
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    let started = Instant::now();
+    handle.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(shutdown.load(Ordering::Relaxed));
+
+    let (addr, shutdown, handle) = start_joinable_server(&db_path);
+    let store = SqliteStore::open(&db_path)?;
+    let traces = store.list_traces(
+        10,
+        0,
+        &TraceFilter {
+            app: String::new(),
+            q: String::new(),
+            status: String::new(),
+        },
+    )?;
+    assert!(traces.iter().any(|trace| trace.id == "shutdown_trace"));
+    drop(store);
+    let response = http_request(
+        addr,
+        &format!("POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n"),
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    handle.join().unwrap();
+    assert!(shutdown.load(Ordering::Relaxed));
+    std::fs::remove_dir_all(db_path.parent().unwrap())?;
+    Ok(())
 }
 
 #[test]

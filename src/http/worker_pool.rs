@@ -20,7 +20,6 @@ pub fn run_server(
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let bind_address = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
     let (sender, receiver) = mpsc::sync_channel::<TcpStream>(QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
 
@@ -47,23 +46,28 @@ pub fn run_server(
 
     while !shutdown.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => match sender.try_send(stream) {
-                Ok(()) => {}
-                Err(mpsc::TrySendError::Full(mut stream)) => {
-                    let _ = write_response(
-                        &mut stream,
-                        "503 Service Unavailable",
-                        "text/plain; charset=utf-8",
-                        "server busy\n",
-                    );
-                    let _ = stream.shutdown(Shutdown::Both);
+            Ok((stream, _)) => {
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => break,
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                match sender.try_send(stream) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(mut stream)) => {
+                        let _ = write_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            "text/plain; charset=utf-8",
+                            "server busy\n",
+                        );
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                }
+            }
+            Err(err) => {
+                eprintln!("accept failed: {err:#}");
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(err) => eprintln!("accept failed: {err:#}"),
         }
     }
     Ok(())

@@ -93,6 +93,7 @@ pub(crate) fn handle_connection(
 
     if request.method == "POST" && request.path == "/api/shutdown" {
         shutdown.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(bind_address);
         return write_response(
             &mut stream,
             "200 OK",
