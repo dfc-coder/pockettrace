@@ -61,6 +61,103 @@ fn pockettrace_help_mentions_ingest_validate_and_export() {
     assert!(!stdout.contains("doctor"));
     assert!(stdout.contains("export <trace-id>"));
     assert!(stdout.contains("tree <trace-id>"));
+    assert!(stdout.contains("delete <trace-id>"));
+    assert!(stdout.contains("delete --all"));
+    assert!(stdout.contains("not a forensic guarantee"));
+}
+
+#[test]
+fn delete_command_removes_one_or_all_traces_and_rejects_bad_shapes() {
+    let bin = env!("CARGO_BIN_EXE_pockettrace");
+    let cwd = temp_dir();
+    let db = db_path(&cwd);
+    ingest_examples(bin, &cwd, &db);
+    let one = run_output(
+        bin,
+        &cwd,
+        &[
+            "--db-path",
+            db.to_str().unwrap(),
+            "delete",
+            "trace_backend_write",
+        ],
+    );
+    assert!(one.status.success(), "{:?}", one.stderr);
+    assert!(String::from_utf8_lossy(&one.stdout).contains("deleted trace trace_backend_write ("));
+    let listed = run(bin, &cwd, &["--db-path", db.to_str().unwrap(), "list"]);
+    assert!(!listed.contains("trace_backend_write"));
+    assert!(listed.contains("trace_bash_rename"));
+    let searched = run(
+        bin,
+        &cwd,
+        &["--db-path", db.to_str().unwrap(), "search", "permission"],
+    );
+    assert!(!searched.contains("trace_backend_write"));
+    assert!(
+        !run_output(
+            bin,
+            &cwd,
+            &[
+                "--db-path",
+                db.to_str().unwrap(),
+                "export",
+                "trace_backend_write"
+            ]
+        )
+        .status
+        .success()
+    );
+
+    let unknown = run_output(
+        bin,
+        &cwd,
+        &["--db-path", db.to_str().unwrap(), "delete", "missing"],
+    );
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("trace not found"));
+    let bad = run_output(bin, &cwd, &["--db-path", db.to_str().unwrap(), "delete"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("pockettrace help"));
+    for args in [
+        ["delete", "a", "b"].as_slice(),
+        ["delete", "--all", "x"].as_slice(),
+        ["delete", "--bad"].as_slice(),
+    ] {
+        assert!(
+            !run_output(
+                bin,
+                &cwd,
+                &[
+                    "--db-path",
+                    db.to_str().unwrap(),
+                    args[0],
+                    args[1],
+                    args.get(2).copied().unwrap_or("")
+                ]
+            )
+            .status
+            .success()
+        );
+    }
+    let all = run_output(
+        bin,
+        &cwd,
+        &["--db-path", db.to_str().unwrap(), "delete", "--all"],
+    );
+    assert!(all.status.success(), "{:?}", all.stderr);
+    assert!(String::from_utf8_lossy(&all.stdout).contains("deleted all data ("));
+    assert!(run(bin, &cwd, &["--db-path", db.to_str().unwrap(), "list"]).contains("no traces"));
+    let snapshot = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/traces.json");
+    run(
+        bin,
+        &cwd,
+        &[
+            "--db-path",
+            db.to_str().unwrap(),
+            "ingest",
+            snapshot.to_str().unwrap(),
+        ],
+    );
 }
 
 #[test]

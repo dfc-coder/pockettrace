@@ -10,6 +10,131 @@ use serde_json::json;
 use support::{MULTI_RUN_JSON, count_rows, snapshot_json, temp_db};
 
 #[test]
+fn delete_trace_removes_its_spans_and_reports_counts() -> Result<()> {
+    let db_path = temp_db();
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&snapshot)?;
+
+    let outcome = store.delete_trace("trace_2")?.unwrap();
+    assert_eq!(outcome.traces, 1);
+    assert_eq!(outcome.spans, 4);
+    assert!(store.load_trace("trace_2")?.is_none());
+    assert_eq!(store.load_trace("trace_1")?.unwrap().spans.len(), 3);
+    assert_eq!(count_rows(&db_path, "traces")?, 1);
+    assert_eq!(count_rows(&db_path, "spans")?, 3);
+    assert_eq!(store.list_traces(50, 0, &TraceFilter::default())?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn delete_unknown_trace_changes_nothing() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&serde_json::from_str(MULTI_RUN_JSON)?)?;
+    assert!(store.delete_trace("missing")?.is_none());
+    assert_eq!(count_rows(&db_path, "traces")?, 2);
+    assert_eq!(count_rows(&db_path, "spans")?, 7);
+    Ok(())
+}
+
+#[test]
+fn delete_all_keeps_store_usable() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&serde_json::from_str(MULTI_RUN_JSON)?)?;
+    let outcome = store.delete_all()?;
+    assert_eq!((outcome.traces, outcome.spans), (2, 7));
+    assert_eq!(count_rows(&db_path, "traces")?, 0);
+    assert_eq!(count_rows(&db_path, "spans")?, 0);
+    store.import_snapshot(&serde_json::from_str(&snapshot_json(9))?)?;
+    assert_eq!(count_rows(&db_path, "traces")?, 1);
+    Ok(())
+}
+
+#[test]
+fn delete_failure_rolls_back_spans_and_trace() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&serde_json::from_str(MULTI_RUN_JSON)?)?;
+    let raw = rusqlite::Connection::open(&db_path)?;
+    raw.execute_batch(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON traces BEGIN SELECT RAISE(ABORT,'boom'); END;",
+    )?;
+    assert!(store.delete_trace("trace_2").is_err());
+    assert_eq!(count_rows(&db_path, "traces")?, 2);
+    assert_eq!(count_rows(&db_path, "spans")?, 7);
+    Ok(())
+}
+
+#[test]
+fn delete_overwrites_database_and_wal_markers() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    let snapshot = Snapshot {
+        schema_version: 1,
+        traces: vec![
+            Trace {
+                id: "small_erase".into(),
+                app: String::new(),
+                name: "ERASE_MARKER_5d1c".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            Trace {
+                id: "large_erase".into(),
+                app: String::new(),
+                name: "large".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    output: Some(json!(format!(
+                        "ERASE_MARKER_large_{}",
+                        "x".repeat(60 * 1024)
+                    ))),
+                    ..Payload::default()
+                },
+            },
+        ],
+        spans: vec![],
+    };
+    store.import_snapshot(&snapshot)?;
+    store.delete_all()?;
+    drop(store);
+    for path in [&db_path, &db_path.with_file_name("pockettrace.db-wal")] {
+        if path.exists() {
+            let bytes = std::fs::read(path)?;
+            assert!(
+                !bytes
+                    .windows(b"ERASE_MARKER_5d1c".len())
+                    .any(|window| window == b"ERASE_MARKER_5d1c")
+            );
+            assert!(
+                !bytes
+                    .windows(b"ERASE_MARKER_large_".len())
+                    .any(|window| window == b"ERASE_MARKER_large_")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn delete_with_reader_does_not_require_wal_truncation() -> Result<()> {
+    let db_path = temp_db();
+    let mut store = SqliteStore::open_or_create(&db_path)?;
+    store.import_snapshot(&serde_json::from_str(MULTI_RUN_JSON)?)?;
+    let reader = rusqlite::Connection::open(&db_path)?;
+    reader.execute_batch("BEGIN; SELECT * FROM traces;")?;
+    let outcome = store.delete_trace("trace_2")?.unwrap();
+    assert!(!outcome.wal_truncated);
+    assert!(store.load_trace("trace_2")?.is_none());
+    reader.execute_batch("ROLLBACK;")?;
+    Ok(())
+}
+
+#[test]
 fn list_traces_matches_search_punctuation_literally() -> Result<()> {
     let mut store = SqliteStore::open_or_create(&temp_db())?;
     let snapshot = Snapshot {

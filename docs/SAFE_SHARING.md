@@ -11,6 +11,11 @@ PocketTrace exports can include raw payload data from local runs.
 - Prefer sharing only the single trace needed to answer the question.
 - Do not treat exports as fully sanitized; review them first.
 
+Deleting a trace or all traces removes records from the active SQLite database
+on a best-effort basis. Deletion does not remove copies in exports, backups,
+filesystem snapshots or other filesystem copies, and is not a forensic guarantee.
+Review and securely handle each copy separately.
+
 ## What not to do
 
 - Do not upload traces to cloud services.

@@ -89,5 +89,6 @@ export a report without help.
 exports.** Use the [security policy](https://github.com/dfc-coder/pockettrace/security/policy)
 for vulnerabilities. Start with synthetic or sanitized data. The DB and UI do not
 redact payloads; the Markdown exporter offers only partial redaction. If the live
-list does not refresh, reload the page. This beta does not include Replay, Trace
-Diff, or multi-user use. Keep the server on loopback; do not proxy it publicly.
+list does not refresh, reload the page. Use `pockettrace delete <trace-id>` or
+`pockettrace delete --all` to remove stored data. This beta does not include
+Replay, Trace Diff, or multi-user use. Keep the server on loopback; do not proxy it publicly.

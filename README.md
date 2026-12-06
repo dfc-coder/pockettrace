@@ -47,6 +47,8 @@ cargo run -- --db-path .pockettrace/pockettrace.db list
 cargo run -- --db-path .pockettrace/pockettrace.db search permission
 cargo run -- --db-path .pockettrace/pockettrace.db \
   export trace_backend_write > trace_backend_write.md
+cargo run -- --db-path .pockettrace/pockettrace.db delete trace_backend_write
+cargo run -- --db-path .pockettrace/pockettrace.db delete --all
 ```
 
 The HTTP ingest path still works:
@@ -80,7 +82,19 @@ pockettrace [--db-path <file>] [--version] search <query>
 pockettrace [--db-path <file>] [--version] export <trace-id>
 pockettrace [--db-path <file>] [--version] ingest <file>
 pockettrace [--db-path <file>] [--version] validate <file>
+pockettrace [--db-path <file>] delete <trace-id>
+pockettrace [--db-path <file>] delete --all
 ```
+
+## Deleting data
+
+`delete <trace-id>` removes one trace and its spans; `delete --all` explicitly
+removes all traces and spans. Deletion works while `pockettrace serve` runs,
+but the open page needs a reload. PocketTrace enables SQLite `secure_delete`
+and attempts to truncate the WAL after commit; if another connection prevents
+truncation, it prints a warning and still completes deletion. This best-effort
+erasure does not remove copies in exports, backups, filesystem snapshots or
+other filesystem copies, and is not a forensic guarantee.
 
 ## Snapshot contract
 

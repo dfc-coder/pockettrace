@@ -64,6 +64,7 @@ pub fn run_with_db_path(args: impl Iterator<Item = String>, db_path: &Path) -> R
             );
             Ok(())
         }
+        Some("delete") => delete_command(args, db_path),
         Some("export") => {
             let Some(trace_id) = args.next() else {
                 bail!("usage: pockettrace help");
@@ -145,8 +146,45 @@ fn parse_global_flags(
 }
 
 pub fn usage_text() -> String {
-    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|tree <trace-id>|ingest <file>|validate <file>]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n"
+    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|tree <trace-id>|ingest <file>|validate <file>|delete <trace-id>|delete --all]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n  delete    delete one trace or explicitly delete all data\n\nDeletion does not remove copies in exports, backups, filesystem copies or snapshots, and is not a forensic guarantee.\n"
         .to_string()
+}
+
+fn delete_command(mut args: impl Iterator<Item = String>, db_path: &Path) -> Result<()> {
+    let Some(target) = args.next() else {
+        bail!("usage: pockettrace help");
+    };
+    if args.next().is_some() {
+        bail!("usage: pockettrace help");
+    }
+    let mut store = SqliteStore::open(db_path)?;
+    let outcome = if target == "--all" {
+        store.delete_all()?
+    } else {
+        if target.starts_with("--") {
+            bail!("usage: pockettrace help");
+        }
+        let Some(outcome) = store.delete_trace(&target)? else {
+            bail!("trace not found: {target}");
+        };
+        println!("deleted trace {target} ({} spans)", outcome.spans);
+        if !outcome.wal_truncated {
+            eprintln!(
+                "warning: write-ahead log was not truncated; deleted content may remain in it until the server is idle"
+            );
+        }
+        return Ok(());
+    };
+    println!(
+        "deleted all data ({} traces, {} spans)",
+        outcome.traces, outcome.spans
+    );
+    if !outcome.wal_truncated {
+        eprintln!(
+            "warning: write-ahead log was not truncated; deleted content may remain in it until the server is idle"
+        );
+    }
+    Ok(())
 }
 
 pub fn list_text(db_path: &Path, filter: &TraceFilter) -> Result<String> {

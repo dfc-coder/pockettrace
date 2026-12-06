@@ -85,7 +85,21 @@ def main(bundle):
         assert "trace_backend_write" in cli("search", "permission")
         assert "open_file" in cli("tree", "trace_backend_write")
         assert "permission denied" in cli("export", "trace_backend_write")
-        print(f"{version}: validated, ingested, restarted, inspected and exported")
+        deleted = subprocess.run(
+            [binary, "delete", "trace_backend_write"], cwd=cwd,
+            encoding="utf-8", capture_output=True, timeout=5,
+        )
+        assert deleted.returncode == 0, (deleted.stdout, deleted.stderr)
+        assert "deleted trace trace_backend_write (" in deleted.stdout
+        listed = cli("list")
+        assert "trace_backend_write" not in listed
+        assert "trace_bash_rename" in listed
+        missing_export = subprocess.run(
+            [binary, "export", "trace_backend_write"], cwd=cwd,
+            encoding="utf-8", capture_output=True, timeout=5,
+        )
+        assert missing_export.returncode != 0
+        print(f"{version}: validated, ingested, restarted, inspected, exported and deleted")
 
 
 if __name__ == "__main__":

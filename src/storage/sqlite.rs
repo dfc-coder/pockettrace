@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 
 use super::schema::{configure_db, init_db};
 
@@ -12,9 +12,62 @@ pub struct SqliteStore {
     pub(super) db: Connection,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteOutcome {
+    pub traces: u64,
+    pub spans: u64,
+    pub wal_truncated: bool,
+}
+
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self> {
         Self::connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    pub fn delete_trace(&mut self, id: &str) -> Result<Option<DeleteOutcome>> {
+        self.db.pragma_update(None, "secure_delete", true)?;
+        let tx = self.db.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            tx.rollback()?;
+            return Ok(None);
+        }
+        let spans = tx.execute("DELETE FROM spans WHERE trace_id = ?1", params![id])? as u64;
+        let traces = tx.execute("DELETE FROM traces WHERE id = ?1", params![id])? as u64;
+        tx.commit()?;
+        Ok(Some(DeleteOutcome {
+            traces,
+            spans,
+            wal_truncated: self.checkpoint_wal(),
+        }))
+    }
+
+    pub fn delete_all(&mut self) -> Result<DeleteOutcome> {
+        self.db.pragma_update(None, "secure_delete", true)?;
+        let tx = self.db.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        let spans = tx.execute("DELETE FROM spans", [])? as u64;
+        let traces = tx.execute("DELETE FROM traces", [])? as u64;
+        tx.commit()?;
+        Ok(DeleteOutcome {
+            traces,
+            spans,
+            wal_truncated: self.checkpoint_wal(),
+        })
+    }
+
+    fn checkpoint_wal(&self) -> bool {
+        self.db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                let busy: i64 = row.get(0)?;
+                Ok(busy == 0)
+            })
+            .unwrap_or(false)
     }
 
     pub fn open_or_create(path: &Path) -> Result<Self> {

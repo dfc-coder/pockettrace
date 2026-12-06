@@ -79,6 +79,8 @@ pockettrace [--db-path <file>] [--version] search <query>
 pockettrace [--db-path <file>] [--version] export <trace-id>
 pockettrace [--db-path <file>] [--version] ingest <file>
 pockettrace [--db-path <file>] [--version] validate <file>
+pockettrace [--db-path <file>] delete <trace-id>
+pockettrace [--db-path <file>] delete --all
 ```
 
 Outputs:
@@ -92,6 +94,9 @@ Outputs:
 - `export` leaves the local DB/UI unredacted.
 - `ingest`: imports one snapshot JSON file into the local SQLite DB.
 - `validate`: parses and validates one snapshot JSON file without storing it.
+- `delete <trace-id>`: removes one trace and its spans; stdout is `deleted trace <id> (<n> spans)`.
+- `delete --all`: removes all traces and spans; stdout is `deleted all data (<t> traces, <s> spans)`.
+- Delete warning (stderr): `warning: write-ahead log was not truncated; deleted content may remain in it until the server is idle`.
 - `POCKETTRACE_BIND` accepts only loopback IPv4/IPv6 socket addresses; non-loopback and wildcard addresses fail before listener/database creation.
 
 Exit behavior:
@@ -99,6 +104,9 @@ Exit behavior:
 - success returns exit code `0`
 - invalid usage returns a non-zero exit code and points to `pockettrace help`
 - read/parse/validation failures return non-zero with a short local-only error
+- unknown trace deletion returns non-zero with `trace not found`; malformed delete forms return non-zero and point to `pockettrace help`
+- a WAL truncation warning does not change successful deletion's exit code `0`
+- delete does not erase exports, backups, filesystem snapshots or other filesystem copies, and is not a forensic guarantee
 
 ### Local database permissions
 

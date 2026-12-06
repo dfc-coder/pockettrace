@@ -169,6 +169,36 @@ fn non_conflict_storage_failure_returns_generic_500() {
 }
 
 #[test]
+fn delete_http_methods_are_not_routes() -> Result<()> {
+    let (addr, db_path) = start_test_server();
+    assert!(post_snapshot(addr, &snapshot_json(231)).starts_with("HTTP/1.1 200 OK"));
+    let delete = http_request(
+        addr,
+        "DELETE /traces/trace_231 HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(
+        delete.starts_with("HTTP/1.1 405 Method Not Allowed"),
+        "{delete}"
+    );
+    for path in ["/api/delete", "/traces/trace_231"] {
+        let response = http_request(
+            addr,
+            &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Length: 0\r\n\r\n"),
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 405 Method Not Allowed"),
+            "{response}"
+        );
+    }
+    assert!(
+        SqliteStore::open(&db_path)?
+            .load_trace("trace_231")?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
 fn trace_filters_decode_query_values() -> Result<()> {
     let (addr, db_path) = start_test_server();
     let mut store = SqliteStore::open_or_create(&db_path)?;

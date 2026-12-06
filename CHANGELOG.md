@@ -4,6 +4,9 @@
 
 ### Added
 
+- CLI deletion for one trace or all traces with best-effort SQLite/WAL erasure.
+- Python and TypeScript SDK scoped helpers capture failed spans and traces by
+  exception type name while keeping exception details out of snapshots.
 - Invalid ingest rejections return a bounded reason with HTTP `400`; conflicts
   return HTTP `409` instead of `500`.
 - Source SDKs for Python, TypeScript (Node.js), Go and Rust: explicit trace and
