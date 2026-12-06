@@ -49,6 +49,46 @@ export class Trace {
     return this.#run.fields.id;
   }
 
+  /** Runs callback in a span and returns a promise for its result. */
+  async withSpan<T>(name: string, fn: (id: SpanId) => T | Promise<T>, parent?: SpanId): Promise<T> {
+    const id = this.span(name, parent);
+    const span = this.#spans.get(id)!;
+    try {
+      const result = await fn(id);
+      if (span.finished === undefined) span.finish("ok", {});
+      return result;
+    } catch (error) {
+      if (span.finished === undefined) span.finish("failed", { error: { type: this.#errorType(error) } });
+      throw error;
+    }
+  }
+
+  /** Runs callback and closes the trace, capturing failures from open spans. */
+  async run<T>(fn: (trace: Trace) => T | Promise<T>): Promise<T> {
+    try {
+      const result = await fn(this);
+      if (this.#run.finished === undefined) this.finish("ok");
+      return result;
+    } catch (error) {
+      this.#finishOpenSpans(error);
+      if (this.#run.finished === undefined) {
+        this.#run.finish("failed", { error: { type: this.#errorType(error) } });
+      }
+      throw error;
+    }
+  }
+
+  #errorType(error: unknown): string {
+    return error instanceof Error ? error.constructor.name : typeof error;
+  }
+
+  #finishOpenSpans(error: unknown): void {
+    const payload = { error: { type: this.#errorType(error) } };
+    for (const span of this.#spans.values()) {
+      if (span.finished === undefined) span.finish("failed", payload);
+    }
+  }
+
   span(name: string, parent?: SpanId): SpanId {
     if (this.#run.finished !== undefined) throw new Error("trace is already finished");
     if (parent !== undefined) {

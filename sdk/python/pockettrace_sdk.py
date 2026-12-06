@@ -49,6 +49,17 @@ class Span(_Run):
         if parent is not None:
             self._fields["parent_span_id"] = parent._fields["id"]
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._finished is None:
+            if exc_type is None:
+                self.finish("ok")
+            else:
+                self.finish("failed", error={"type": exc_type.__name__})
+        return None
+
 
 class Trace(_Run):
     def __init__(self, name, *, app=""):
@@ -59,6 +70,20 @@ class Trace(_Run):
     @property
     def id(self):
         return self._fields["id"]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            for span in self._spans:
+                if span._finished is None:
+                    span.finish("failed", error={"type": exc_type.__name__})
+            if self._finished is None:
+                _Run.finish(self, "failed", error={"type": exc_type.__name__})
+        elif self._finished is None:
+            self.finish("ok")
+        return None
 
     def span(self, name, *, parent=None):
         if self._finished is not None:

@@ -57,6 +57,73 @@ validation rejection returns HTTP `400`; changed contents for an existing ID
 return `409`. SDK send errors include the bounded server reason for these
 responses; transport failures keep their generic error.
 
+## Scoped failure capture
+
+Python scopes finish spans and traces automatically. On failure, SDK records
+only exception type name, never message, arguments, or traceback. Attach details
+by calling `finish` yourself with a sanitized payload before block ends.
+
+```python
+from pockettrace_sdk import Trace, send
+
+trace = Trace("scoped.python")
+try:
+    with trace:
+        with trace.span("work"):
+            raise RuntimeError("example failure")
+finally:
+    # Snapshot works after exception exit; send stays explicit.
+    send(trace.snapshot(), port=4795)
+```
+
+TypeScript `withSpan` and `run` always return promises, including sync
+callbacks. Use `try/finally` to send a failed run even when its exception escapes:
+
+```js
+import { Trace, send } from "pockettrace-sdk";
+
+const trace = new Trace("scoped.typescript");
+try {
+  await trace.run(async t => {
+    await t.withSpan("work", async id => {
+      t.finishSpan(id, "failed", { error: { reason: "sanitized" } });
+      throw new Error("example failure");
+    });
+  });
+} finally {
+  await send(trace.snapshot(), 4795);
+}
+```
+
+Automatic failures record only exception type name. Attach details by calling
+`finishSpan(id, "failed", { error: sanitizedPayload })` before the callback ends.
+For Go, defer a finish so errors still close the span:
+
+```go
+span, _ := trace.Span("work", nil)
+defer func() {
+    if err != nil {
+        _ = span.Finish(pockettrace.Failed, pockettrace.Payload{Error: sanitizedPayload})
+    } else {
+        _ = span.Finish(pockettrace.OK, pockettrace.Payload{})
+    }
+}()
+```
+
+Rust callers should return `Result` and finish the span on both paths:
+
+```rust
+let result = do_work();
+match &result {
+    Ok(_) => trace.finish_span(span, Status::Ok, Payload::default())?,
+    Err(_) => trace.finish_span(span, Status::Failed, Payload {
+        error: Some(serde_json::json!({"reason": "sanitized"})),
+        ..Default::default()
+    })?,
+}
+result?;
+```
+
 For feedback, include the SDK language and versions, your OS, and a safe
 example. Do not attach unreviewed payloads, snapshots, or SQLite files; see
 [safe sharing](../docs/SAFE_SHARING.md).

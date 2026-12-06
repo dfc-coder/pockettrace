@@ -27,6 +27,58 @@ class Tests(unittest.TestCase):
         self.assertEqual(doc["spans"][1]["error"], {"message": "synthetic"})
         self.assertEqual(doc["traces"][0]["status"], "failed")
 
+    def test_span_context_captures_failure_and_propagates_original_exception(self):
+        trace = Trace("scoped")
+        error = RuntimeError("SECRET_MSG_91ac")
+        with self.assertRaises(RuntimeError) as raised:
+            with trace.span("step") as span:
+                raise error
+        self.assertIs(raised.exception, error)
+        with trace.span("parent") as parent:
+            with trace.span("child", parent=parent) as child:
+                pass
+        trace.finish("ok")
+        snapshot = trace.snapshot()
+        doc = json.loads(snapshot)
+        self.assertEqual(doc["spans"][0]["status"], "failed")
+        self.assertEqual(doc["spans"][0]["error"], {"type": "RuntimeError"})
+        self.assertEqual(doc["spans"][2]["parent_span_id"], doc["spans"][1]["id"])
+        self.assertIn("RuntimeError", snapshot.decode())
+        self.assertNotIn("SECRET_MSG_91ac", snapshot.decode())
+
+    def test_trace_context_fails_open_spans_and_snapshots_after_exception(self):
+        error = LookupError("trace failure")
+        trace = Trace("scoped trace")
+        with self.assertRaises(LookupError) as raised:
+            with trace:
+                trace.span("open")
+                raise error
+        self.assertIs(raised.exception, error)
+        doc = json.loads(trace.snapshot())
+        self.assertEqual(doc["spans"][0]["status"], "failed")
+        self.assertEqual(doc["spans"][0]["error"], {"type": "LookupError"})
+        self.assertEqual(doc["traces"][0]["status"], "failed")
+        self.assertEqual(doc["traces"][0]["error"], {"type": "LookupError"})
+
+    def test_context_normal_exit_and_explicit_span_finish(self):
+        trace = Trace("normal")
+        with trace:
+            with trace.span("explicit") as span:
+                span.finish("failed", error={"safe": "payload"})
+            with trace.span("normal"):
+                pass
+        doc = json.loads(trace.snapshot())
+        self.assertEqual(doc["spans"][0]["error"], {"safe": "payload"})
+        self.assertEqual(doc["spans"][0]["status"], "failed")
+        self.assertEqual(doc["spans"][1]["status"], "ok")
+        self.assertEqual(doc["traces"][0]["status"], "ok")
+
+    def test_normal_trace_context_remains_strict_for_unfinished_spans(self):
+        trace = Trace("forgotten")
+        with self.assertRaisesRegex(ValueError, "^trace has unfinished spans$"):
+            with trace:
+                trace.span("unfinished")
+
     def test_send_includes_bounded_response_reason(self):
         cases = [
             (400, "bad request: trace name is too long: max 200\n", "400", "trace name is too long"),

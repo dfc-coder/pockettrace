@@ -23,6 +23,49 @@ test("closed snapshots preserve nested spans", () => {
   assert.equal(doc.traces[0].status, "failed");
 });
 
+test("withSpan captures async failures, preserves original error, and omits messages", async () => {
+  const trace = new Trace("withSpan async");
+  const error = new Error("SECRET_MSG_91ac");
+  await assert.rejects(trace.withSpan("step", async () => { throw error; }), caught => caught === error);
+  trace.finish("ok");
+  const snapshot = trace.snapshot();
+  const doc = JSON.parse(snapshot);
+  assert.equal(doc.spans[0].status, "failed");
+  assert.deepEqual(doc.spans[0].error, { type: "Error" });
+  assert.match(snapshot, /Error/);
+  assert.ok(!snapshot.includes("SECRET_MSG_91ac"));
+});
+
+test("withSpan handles sync throws, passthrough, and caller-finished spans", async () => {
+  const trace = new Trace("withSpan sync");
+  const marker = { safe: "payload" };
+  const value = await trace.withSpan("value", id => {
+    trace.finishSpan(id, "failed", { error: marker });
+    return 42;
+  });
+  assert.equal(value, 42);
+  await assert.rejects(trace.withSpan("sync failure", () => { throw "sync failure"; }), error => error === "sync failure");
+  trace.finish("ok");
+  const doc = JSON.parse(trace.snapshot());
+  assert.deepEqual(doc.spans[0].error, marker);
+  assert.equal(doc.spans[1].error.type, "string");
+});
+
+test("run fails open spans and trace on exception, but normal completion stays strict", async () => {
+  const trace = new Trace("run failure");
+  const error = new TypeError("SECRET_RUN_91ac");
+  await assert.rejects(trace.run(() => { trace.span("open"); throw error; }), caught => caught === error);
+  const snapshot = trace.snapshot();
+  const doc = JSON.parse(snapshot);
+  assert.equal(doc.spans[0].status, "failed");
+  assert.deepEqual(doc.spans[0].error, { type: "TypeError" });
+  assert.equal(doc.traces[0].status, "failed");
+  assert.ok(!snapshot.includes("SECRET_RUN_91ac"));
+
+  const strict = new Trace("run strict");
+  await assert.rejects(strict.run(() => { strict.span("unfinished"); }), /trace has unfinished spans/);
+});
+
 test("send errors include bounded response reasons and preserve empty-body wording", async () => {
   const cases = [
     [400, "bad request: trace name is too long: max 200\n", "400", "trace name is too long"],
