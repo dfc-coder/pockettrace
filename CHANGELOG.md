@@ -4,10 +4,11 @@
 
 ### Security
 
-- Update `serde_json` to 1.0.157 (minimum raised in `Cargo.toml`) for RUSTSEC-2026-0649 and
-  RUSTSEC-2026-0650. 0.2.0-beta.1 shipped with 1.0.150, which is affected by
+- Update `serde_json` to 1.0.157 in both lockfiles (minimum raised in the root `Cargo.toml`)
+  for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. 0.2.0-beta.1 shipped with 1.0.150, which is affected by
   RUSTSEC-2026-0650 in principle; no crash was reproduced within the 1 MiB body limit,
-  and RUSTSEC-2026-0649 does not apply because the code never uses `RawValue`.
+  and RUSTSEC-2026-0649 does not apply because the code never uses `RawValue` (the
+  `raw_value` feature is not enabled).
 
 ## 0.2.0-beta.1 (candidate)
 

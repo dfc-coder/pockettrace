@@ -701,15 +701,16 @@ fn request_headers_are_strict() {
 }
 
 /// Smoke test, not a regression test: RUSTSEC-2026-0650 (serde_json < 1.0.157) lets
-/// `$serde_json::private::RawValue` keys nest past the depth limit. No crash was
-/// reproduced within the 1 MiB body cap on older versions, so this only checks that
-/// such a body gets a normal answer and the server stays up.
+/// `$serde_json::private::RawValue` keys nest past the depth limit. This sends the
+/// advisory's payload shape (layers of 120 brackets) at a size within the 1 MiB cap.
+/// No crash was reproduced on older versions at that size, so it only checks that
+/// the body gets a normal answer and the server stays up.
 #[test]
 fn raw_value_key_nesting_gets_a_normal_answer() {
     let (addr, _) = start_test_server();
     let mut nested = "1".to_string();
-    for _ in 0..40 {
-        let text = format!("[{nested}]")
+    for _ in 0..100 {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
             .replace('\\', "\\u005c")
             .replace('"', "\\u0022");
         nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
