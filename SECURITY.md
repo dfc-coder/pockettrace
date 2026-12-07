@@ -4,7 +4,8 @@ We accept reports for the latest published PocketTrace beta. It is a local,
 single-user tool: the server is unauthenticated on loopback. Do not expose it
 through a proxy or tunnel, or treat the local UI as isolation from other users
 who can reach that endpoint. The database stores raw trace data and the Markdown
-exporter is not a general-purpose sanitizer.
+exporter is not a general-purpose sanitizer. The scope, evidence and known
+limits of the last security review are in [the security review](docs/SECURITY-REVIEW.md).
 
 ## Report a vulnerability privately
 
