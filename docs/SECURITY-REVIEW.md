@@ -11,6 +11,8 @@ compliance. A clean scan or test run is not proof of security.
   read-only review (it ran requests too), and a second independent review of the
   fixes. All tests used synthetic data on `127.0.0.1` and no external target.
 - Platform: Linux only. Windows and macOS were not reviewed for security.
+- GitHub private vulnerability reporting was off during the review and was enabled
+  afterwards (confirmed through the GitHub API on 2026-12-07).
 
 ## Assets, trust boundaries, abusers
 
@@ -130,6 +132,5 @@ after the fixes where relevant):
 - The HTTP parser was not fuzzed; about 50 hand-built requests were tried.
 - Symlink and TOCTOU races on `--db-path`, and the CI run, repository settings and
   publishing steps.
-- Whether GitHub private vulnerability reporting is enabled for the repository.
 - Report reproducibility depends on the synthetic payloads used; real traces may
   contain secret shapes the redaction does not recognize.
