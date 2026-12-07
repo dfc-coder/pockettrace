@@ -215,7 +215,8 @@ export function keyboardTarget(key, nodes, current, expanded, positions = layout
   if (key.toLowerCase() === 'f') return { index: null, action: 'nextFailure' };
   if (key === 'ArrowUp' || key === 'ArrowDown') {
     const candidates = [];
-    for (let i = 0; i < nodes.length; i++) if (positions[i]?.x === positions[current]?.x) candidates.push(i);
+    const visible = visibleNodes(nodes, expanded);
+    for (let i = 0; i < nodes.length; i++) if (visible.has(i) && positions[i]?.x === positions[current]?.x) candidates.push(i);
     candidates.sort((a, b) => positions[a].y - positions[b].y);
     const at = candidates.indexOf(current);
     return { index: candidates[at + (key === 'ArrowUp' ? -1 : 1)] ?? null, action: 'move' };
@@ -242,11 +243,89 @@ export function durationShare(duration, traceDuration) {
 
 if (typeof document !== 'undefined') {
   const data = JSON.parse(document.getElementById('graph-data').textContent);
-  const root = document.getElementById('graph');
+  const root = document.getElementById('graph-root');
+  if (!root) throw new Error('Missing graph root');
   root.textContent = '';
-  const heading = document.createElement('h1'); heading.textContent = data.trace.name; root.append(heading);
-  const canvas = document.createElement('section'); canvas.className = 'graph-canvas'; canvas.setAttribute('role', 'tree'); root.append(canvas);
-  const positions = layout(data.spans);
-  const nodes = [{name:data.trace.name,status:data.trace.status,duration:data.trace.duration}, ...data.spans];
-  nodes.forEach((node, i) => { const card = document.createElement('button'); card.className = 'graph-card'; card.setAttribute('role','treeitem'); card.textContent = `${node.name} · ${node.status} · ${node.duration} ms`; card.style.transform = `translate(${positions[i].x}px, ${positions[i].y}px)`; canvas.append(card); });
+  const nodes = buildTree(data);
+  nodes[0].state = data.trace.state;
+  nodes[0].status = data.trace.status;
+  nodes[0].duration = data.trace.duration_ms;
+  nodes[0].app = data.trace.app;
+  nodes[0].error = data.trace.error; nodes[0].input = data.trace.input; nodes[0].output = data.trace.output; nodes[0].attributes = data.trace.attributes;
+  const origins = failureOrigins(nodes);
+  let expansion = initialExpansion(nodes);
+  let expanded = expansion.expanded;
+  let visible = expansion.visible;
+  let selected = origins[0] ?? (data.trace.state === 'failed' ? 0 : null);
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  const page = document.querySelector('.graph-page');
+  const canvas = document.createElement('section'); canvas.className = 'graph-canvas'; canvas.setAttribute('role', 'tree'); canvas.setAttribute('aria-label', 'Trace graph'); canvas.tabIndex = 0;
+  const layer = document.createElement('div'); layer.className = 'graph-layer'; canvas.append(layer);
+  const overlay = document.createElement('div'); overlay.className = 'graph-overlay';
+  const title = document.createElement('h1'); title.className = 'graph-title'; title.textContent = `${data.trace.name} · ${data.trace.status}`; overlay.append(title);
+  const failureBar = document.createElement('div'); failureBar.className = 'graph-failures';
+  const failurePill = document.createElement('span'); failurePill.className = 'graph-failure-pill';
+  const nextButton = document.createElement('button'); nextButton.type = 'button'; nextButton.textContent = 'Next failure'; failureBar.append(failurePill, nextButton); overlay.append(failureBar);
+  const zoom = document.createElement('div'); zoom.className = 'graph-zoom';
+  const minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '−'; minus.setAttribute('aria-label','Zoom out');
+  const percent = document.createElement('button'); percent.type='button'; percent.textContent='100%'; percent.title='Reset to 100%. Ctrl + wheel zooms.';
+  const plus = document.createElement('button'); plus.type='button'; plus.textContent='+'; plus.setAttribute('aria-label','Zoom in');
+  const fitButton = document.createElement('button'); fitButton.type='button'; fitButton.textContent='Fit';
+  zoom.append(minus,percent,plus,fitButton); overlay.append(zoom);
+  const notice = document.createElement('div'); notice.className='graph-live'; notice.setAttribute('aria-live','polite'); overlay.append(notice);
+  const panel = document.createElement('aside'); panel.className='graph-detail'; panel.setAttribute('aria-label','Span details');
+  root.append(canvas, panel); canvas.append(overlay);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.classList.add('graph-connectors'); layer.append(svg);
+  const cards = new Map();
+  const animation = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'transform 150ms ease';
+  function allPositions() { return layout(nodes); }
+  function updateTransform() { layer.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`; percent.textContent = `${Math.round(scale*100)}%`; }
+  function boundsFor(indices, positions=allPositions()) {
+    const points=indices.map(i=>positions[i]).filter(Boolean); if (!points.length) return {x:0,y:0,width:220,height:56};
+    const minX=Math.min(...points.map(p=>p.x)), maxX=Math.max(...points.map(p=>p.x)), minY=Math.min(...points.map(p=>p.y)), maxY=Math.max(...points.map(p=>p.y));
+    return {x:minX,y:minY,width:maxX-minX+220,height:maxY-minY+56};
+  }
+  function fitGraph() { const b=boundsFor(visible), v={width:canvas.clientWidth,height:canvas.clientHeight}; scale=fitZoom(b,v,64); tx=(v.width-b.width*scale)/2-b.x*scale; ty=(v.height-b.height*scale)/2-b.y*scale; updateTransform(); }
+  function panTo(index) { const p=allPositions()[index]; if(!p)return; const w=220*scale,h=56*scale, pad=12; const left=tx+p.x*scale,top=ty+p.y*scale; if(left<pad)tx+=pad-left; else if(left+w>canvas.clientWidth-pad)tx-=left+w-(canvas.clientWidth-pad); if(top<pad)ty+=pad-top; else if(top+h>canvas.clientHeight-pad)ty-=top+h-(canvas.clientHeight-pad); updateTransform(); }
+  function showPanel(index) {
+    panel.textContent=''; if(index==null){panel.classList.remove('open');return;}
+    const node=nodes[index]; panel.classList.add('open');
+    const heading=document.createElement('h2');heading.textContent=node.name;panel.append(heading);
+    const meta=document.createElement('p');meta.textContent=`${node.status ?? node.state ?? 'unknown'} · ${node.duration_ms ?? 0} ms${node.id == null?'':` · ${node.id}`}`;panel.append(meta);
+    const payload=node;
+    const sections=[['Error',payload.error],['Input',payload.input],['Output',payload.output],['Attributes',payload.attributes]];
+    let any=false; for(const [label,value] of sections){if(value==null)continue;any=true;const h=document.createElement('h3');h.textContent=label;panel.append(h);const pre=document.createElement('pre');pre.tabIndex=0;pre.textContent=JSON.stringify(value,null,2);panel.append(pre);}
+    if(!any){const p=document.createElement('p');p.textContent='No payload was recorded';panel.append(p);}
+    requestAnimationFrame(()=>panTo(index));
+  }
+  function render() {
+    const positions=allPositions(); visible = new Set([0]); const stack=[0]; while(stack.length){const p=stack.pop();if(!expanded.has(p))continue; for(const child of nodes[p].children){visible.add(child);stack.push(child);}}
+    for(const [i,el] of cards) if(!visible.has(i)){el.remove();cards.delete(i);}
+    for(let i=0;i<nodes.length;i++) if(visible.has(i)&&!cards.has(i)){
+      const n=nodes[i], el=document.createElement('div');el.className=`graph-card state-${n.state ?? 'unknown'}`;el.setAttribute('role','treeitem');el.tabIndex=-1;el.dataset.index=String(i);
+      const marker=document.createElement('span');marker.className='graph-marker';marker.setAttribute('aria-hidden','true');marker.textContent=({ok:'✓',failed:'!',running:'◷',unknown:'·'})[n.state]??'·';el.append(marker);
+      const body=document.createElement('span');body.className='graph-card-copy';const name=document.createElement('span');name.className='graph-name';name.textContent=n.name;const subtitle=document.createElement('span');subtitle.className='graph-subtitle';subtitle.textContent=`${n.status ?? n.state ?? 'unknown'} · ${n.duration_ms ?? 0} ms`;body.append(name,subtitle);el.append(body);
+      if(n.children.length){const badge=document.createElement('span');badge.className='graph-badge';badge.setAttribute('aria-hidden','true');el.append(badge);}
+      if(i>0&&n.kind!=='unattached'){const share=durationShare(n.duration_ms,data.trace.duration_ms);if(share!=null){const bar=document.createElement('span');bar.className='graph-duration';bar.setAttribute('aria-hidden','true');bar.style.transform=`scaleX(${share/100})`;el.append(bar);}}
+      el.addEventListener('click',()=>select(i,true));el.addEventListener('focus',()=>select(i,false));el.addEventListener('dblclick',()=>toggle(i));cards.set(i,el);layer.append(el);
+    }
+    const svgNS='http://www.w3.org/2000/svg';while(svg.firstChild)svg.firstChild.remove();const edgePaths=failurePaths(nodes).flat();const failures=new Set(edgePaths);
+    for(const i of visible){const n=nodes[i];for(const child of n.children){if(!visible.has(child))continue;const a=positions[i],b=positions[child],path=document.createElementNS(svgNS,'path');path.setAttribute('d',`M ${a.x+220} ${a.y+28} C ${a.x+250} ${a.y+28}, ${b.x-30} ${b.y+28}, ${b.x} ${b.y+28}`);path.setAttribute('class',failures.has(child)?'failure-edge':'');svg.append(path);}}
+    for(const i of visible){const el=cards.get(i),n=nodes[i],p=positions[i];el.style.transform=`translate(${p.x}px,${p.y}px)`;el.style.transition=animation;el.setAttribute('aria-level',String(depth(i)+1));const siblings=n.parent==null?[i]:nodes[n.parent].children;el.setAttribute('aria-posinset',String(siblings.indexOf(i)+1));el.setAttribute('aria-setsize',String(siblings.length));el.setAttribute('aria-label',`${n.name}, ${n.status ?? n.state ?? 'unknown'}, ${n.duration_ms ?? 0} ms`);el.setAttribute('aria-selected',String(selected===i));el.tabIndex=selected===i?0:-1;if(n.children.length)el.setAttribute('aria-expanded',String(expanded.has(i)));else el.removeAttribute('aria-expanded');const badge=el.querySelector('.graph-badge');if(badge){const hidden=countHidden(i);badge.textContent=expanded.has(i)?String(n.children.length):`+${hidden}`;}}
+    updateTransform();failurePill.textContent=origins.length?`Failure ${Math.max(1,origins.indexOf(selected)+1)} of ${origins.length}`:'';nextButton.disabled=!origins.length;
+  }
+  function depth(i){let d=0;for(let p=nodes[i].parent;p!=null;p=nodes[p].parent)d++;return d;}
+  function countHidden(i){let total=0,stack=[...nodes[i].children];while(stack.length){const x=stack.pop();total++;stack.push(...nodes[x].children);}return total;}
+  function select(i,explicit){selected=i;render();showPanel(i);if(explicit)panTo(i);}
+  function toggle(i){if(!nodes[i].children.length)return;if(expanded.has(i)){if(selected!==i){for(let p=nodes[selected]?.parent;p!=null;p=nodes[p].parent)if(p===i){selected=i;notice.textContent='Selection moved to collapsed card';break;}}expanded.delete(i);}else {const count=countHidden(i);if(visible.size+count>CARD_LIMIT){notice.textContent='Expansion limit reached. Use the list view.';return;}expanded.add(i);}render();if(selected===i)showPanel(i);}
+  nextButton.addEventListener('click',()=>{const result=nextFailure(nodes,origins,selected,expanded);if(result.refused){notice.textContent='Expansion limit reached. Use the list view.';return;}expanded=result.expanded;select(result.index,true);notice.textContent='Next failure';});
+  minus.addEventListener('click',()=>setZoom(scale/1.2));plus.addEventListener('click',()=>setZoom(scale*1.2));percent.addEventListener('click',()=>setZoom(1));fitButton.addEventListener('click',fitGraph);
+  function setZoom(s,point){const next=clampZoom(s);if(point){const t=zoomAroundPoint({scale,x:tx,y:ty},point,next);scale=t.scale;tx=t.x;ty=t.y;}else scale=next;updateTransform();}
+  canvas.addEventListener('keydown',e=>{if(['+','=','-','0','1'].includes(e.key)){e.preventDefault();if(e.key==='1')fitGraph();else setZoom(e.key==='0'?1:scale*(e.key==='-'?1/1.2:1.2));return;}const i=Number(document.activeElement?.dataset.index);const target=keyboardTarget(e.key,nodes,i,expanded,allPositions());if(target.action==='toggle'){e.preventDefault();toggle(i);}else if(target.action==='close'){e.preventDefault();panel.classList.remove('open');selected=null;render();cards.get(i)?.focus({preventScroll:true});}else if(target.action==='nextFailure'){e.preventDefault();nextButton.click();}else if(target.index!=null){e.preventDefault();if(target.action==='expand')expanded.add(i);render();const el=cards.get(target.index);el?.focus({preventScroll:true});select(target.index,false);panTo(target.index);}});
+  canvas.addEventListener('wheel',e=>{e.preventDefault();const factor=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1;const dx=e.deltaX*factor,dy=e.deltaY*factor;if(e.ctrlKey||e.metaKey){const r=canvas.getBoundingClientRect();setZoom(scale*Math.exp(-dy*.002),{x:e.clientX-r.left,y:e.clientY-r.top});}else{tx-=dx;ty-=dy;updateTransform();}},{passive:false});
+  let drag=null;canvas.addEventListener('pointerdown',e=>{if(e.target.closest('.graph-card,.graph-overlay,.graph-detail'))return;drag={x:e.clientX-tx,y:e.clientY-ty,id:e.pointerId};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(drag){tx=e.clientX-drag.x;ty=e.clientY-drag.y;updateTransform();}});canvas.addEventListener('pointerup',()=>drag=null);canvas.addEventListener('click',e=>{if(e.target===canvas){selected=null;panel.classList.remove('open');render();}});
+  function resize(){if(selected!=null)panTo(selected);}window.addEventListener('resize',resize);if(typeof ResizeObserver!=='undefined')new ResizeObserver(resize).observe(panel);
+  render(); if(origins.length||data.trace.state==='failed'){if(innerWidth>=900)showPanel(selected);}else fitGraph();
 }
