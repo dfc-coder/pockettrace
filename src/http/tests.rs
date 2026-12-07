@@ -700,6 +700,31 @@ fn request_headers_are_strict() {
     assert!(post("").starts_with("HTTP/1.1 200 OK"));
 }
 
+/// Smoke test, not a regression test: RUSTSEC-2026-0650 (serde_json < 1.0.157) lets
+/// `$serde_json::private::RawValue` keys nest past the depth limit. No crash was
+/// reproduced within the 1 MiB body cap on older versions, so this only checks that
+/// such a body gets a normal answer and the server stays up.
+#[test]
+fn raw_value_key_nesting_gets_a_normal_answer() {
+    let (addr, _) = start_test_server();
+    let mut nested = "1".to_string();
+    for _ in 0..40 {
+        let text = format!("[{nested}]")
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    let body = format!(
+        r#"{{"schema_version":1,"traces":[{{"id":"raw","name":"n","duration_ms":1,"status":"ok","input":{nested}}}],"spans":[]}}"#
+    );
+    let response = post_snapshot(addr, &body);
+    assert!(
+        response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.1 400"),
+        "{response}"
+    );
+    assert!(get(addr, "/health").starts_with("HTTP/1.1 200 OK"));
+}
+
 #[test]
 fn text_plain_snapshot_with_a_query_is_still_rejected() {
     let (addr, db_path) = start_test_server();
