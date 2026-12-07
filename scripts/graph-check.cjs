@@ -18,8 +18,10 @@ async function open(browser, path, opts = {}) {
   page.on('dialog', d => { page.problems.push('dialog: ' + d.message()); d.dismiss(); });
   page.on('request', r => page.requests.push(r.url()));
   await page.addInitScript(() => { window.__csp = []; addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); });
+  if (opts.mockEvents) await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor(url) { super(); window.__mockEvents = this; } close() {} }; });
   await page.goto(BASE + path, { waitUntil: 'load' });
-  await page.waitForFunction(() => performance.getEntriesByName('graph-painted').length || document.querySelector('noscript'), null, { timeout: 15000 });
+  if (path.endsWith('/graph')) await page.waitForFunction(() => performance.getEntriesByName('graph-painted').length || document.querySelector('noscript'), null, { timeout: 15000 });
+  else await page.waitForLoadState('domcontentloaded');
   return page;
 }
 const card = (page, name) => page.locator('.graph-card', { has: page.locator('.graph-name', { hasText: new RegExp('^' + name + '$') }) });
@@ -31,6 +33,25 @@ const settle = page => page.waitForTimeout(260); // let the 150 ms centring tran
 const selectedName = page => page.locator('.graph-card[aria-selected=true] .graph-name').first().textContent().catch(() => null);
 
 async function suite30(browser) {
+  const index = await open(browser, '/', { mockEvents: true });
+  const row = index.locator('.trace-row-item', { has: index.locator('.trace-row[href="/traces/trace30"]') });
+  check(await row.locator('.trace-row').getAttribute('href') === '/traces/trace30' && await row.locator('.graph-row-link').getAttribute('href') === '/traces/trace30/graph', 'index: sibling list and graph actions target separate pages');
+  await row.locator('.graph-row-link').click();
+  check(new URL(index.url()).pathname === '/traces/trace30/graph', 'index: one click opens graph directly');
+  check(await index.locator('.trace-header h1').textContent() === 'agent.refund-order' && await index.locator('.view-switch a[aria-current=page]').textContent() === 'Graph', 'graph: shared heading and current view');
+  await index.locator('.view-switch a', { hasText: 'List' }).click();
+  check(new URL(index.url()).pathname === '/traces/trace30' && await index.locator('.view-switch a[aria-current=page]').textContent() === 'List', 'graph: native switch returns to list');
+  await index.goto(BASE + '/');
+  const graphAction = index.locator('.graph-row-link[href="/traces/trace30/graph"]');
+  await graphAction.focus();
+  await index.evaluate(() => window.__mockEvents.dispatchEvent(new Event('traces')));
+  await index.waitForFunction(() => document.activeElement?.getAttribute('href') === '/traces/trace30/graph');
+  check(await index.evaluate(() => document.activeElement?.classList.contains('graph-row-link')), 'index: SSE refresh restores focus to same graph action by href');
+  await index.context().close();
+  const nojs = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  await nojs.goto(BASE + '/traces/trace30/graph');
+  check((await nojs.locator('h1').count()) === 1 && (await nojs.locator('noscript').textContent()).includes('needs JavaScript'), 'graph: no-JavaScript fallback retains shared heading and list link');
+  await nojs.close();
   const page = await open(browser, '/traces/trace30/graph');
   check((await page.locator('.graph-card').count()) === 31, '30: trace card + 30 spans rendered');
   check((await page.locator('h1').count()) === 1 && (await page.locator('h1').textContent()).includes('agent.refund-order'), '30: single h1 with trace name');
@@ -149,7 +170,7 @@ async function suite30(browser) {
   await page.keyboard.press('Tab'); // next tab stop is the (off-screen) roving card or the page after the graph
   await page.locator('.graph-card[tabindex="0"]').focus();
   check(await page.locator('.graph-canvas').evaluate(e => e.scrollLeft === 0 && e.scrollTop === 0), '30: focusing an off-screen card never scrolls the canvas');
-  check(await page.locator('.graph-title').evaluate(e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().left < 40), '30: overlay controls stay put after focusing an off-screen card');
+  check(await page.locator('.trace-header h1').evaluate(e => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom > 0 && r.top < innerHeight; }), '30: shared heading stays visible after focusing an off-screen card');
   await settle(page);
   check(inside(await box(page.locator('.graph-card[tabindex="0"]')), await canvasBox(page)), '30: off-screen card is panned into view when focused');
   // Escape
@@ -159,7 +180,8 @@ async function suite30(browser) {
   // click empty canvas clears; click card opens panel with name
   await card(page, 'step_14').click();
   check((await page.locator('.graph-detail h2').textContent()) === 'step_14', '30: click opens detail');
-  await page.mouse.move(700, 160); await page.mouse.down(); await page.mouse.up();
+  const emptyPoint = await page.locator('.graph-canvas').evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.right - 24, y: r.bottom - 24 }; });
+  await page.mouse.move(emptyPoint.x, emptyPoint.y); await page.mouse.down(); await page.mouse.up();
   check(await page.locator('.graph-detail').evaluate(e => e.hidden), '30: click on empty canvas clears selection');
   check(page.problems.length === 0, '30: no console errors or dialogs', page.problems.join('|'));
   check((await page.evaluate(() => window.__csp)).length === 0, '30: zero CSP violations', (await page.evaluate(() => window.__csp)).join('|'));
@@ -177,9 +199,9 @@ async function suite30(browser) {
   check(await ph.locator('.graph-detail').evaluate(e => e.hidden), 'phone: sheet closed on load');
   check(await ph.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'phone: no horizontal scroll');
   check((await ph.locator('.graph-failure-pill').isVisible()) && (await ph.locator('.graph-failure-pill').textContent()) === 'Failure 1 of 2', 'phone: failure pill explains the selection');
-  const pb = await box(ph.locator('.graph-title')), fb2 = await box(ph.locator('.graph-failures'));
-  check(pb.b <= fb2.t + 1 || pb.r <= fb2.l + 1, 'phone: title and failure group do not overlap');
-  await card(ph, 'step_15').click();
+  const pb = await box(ph.locator('.trace-header h1')), fb2 = await box(ph.locator('.graph-failures'));
+  check(pb.b <= fb2.t + 1 || pb.r <= fb2.l + 1, 'phone: shared heading and graph failure controls do not overlap');
+  await card(ph, 'step_15').click(); await settle(ph);
   const sh = await ph.locator('.graph-detail').evaluate(e => ({ h: e.getBoundingClientRect().height, hidden: e.hidden }));
   const pcb = await canvasBox(ph);
   const psel = await box(card(ph, 'step_15'));

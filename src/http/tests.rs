@@ -609,14 +609,15 @@ fn index_page_has_local_reactive_asset_and_partial() {
     assert!(index.contains("<script src=\"/assets/app.js\" defer></script>"));
     let css = get(addr, "/assets/app.css");
     assert!(css.contains("Content-Type: text/css; charset=utf-8"));
-    assert!(css.contains(".trace-row.status-failed"));
+    assert!(css.contains(".trace-row-item.status-failed"));
     let app = get(addr, "/assets/app.js");
     assert!(app.contains("new EventSource('/api/events')"));
     assert!(app.contains("visibilitychange"));
     assert!(!app.contains("/api/shutdown"));
     let partial = get(addr, "/partials/traces");
     assert!(partial.contains("/traces/trace_1"));
-    assert!(partial.contains("trace-row status-ok"));
+    assert!(partial.contains("trace-row-item status-ok"));
+    assert!(partial.contains("/traces/trace_1/graph"));
     assert!(!partial.contains("<form"));
 }
 

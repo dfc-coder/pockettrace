@@ -311,6 +311,53 @@ fn ui_escapes_payload_html() -> Result<()> {
 }
 
 #[test]
+fn trace_list_rows_have_sibling_list_and_graph_links_in_filtered_pages() -> Result<()> {
+    let summary = crate::storage::TraceSummary {
+        id: "odd/<&id".into(),
+        name: "hostile <run>".into(),
+        app: "app".into(),
+        duration_ms: 3,
+        status: "failed".into(),
+    };
+    let filter = TraceFilter {
+        app: "app".into(),
+        q: "run".into(),
+        status: "failed".into(),
+    };
+    let html = render_trace_list(&[summary], 2, true, &filter);
+    assert!(html.contains("href=\"/traces/odd%2F%3C%26id\""));
+    assert!(html.contains("href=\"/traces/odd%2F%3C%26id/graph\""));
+    assert!(html.contains("aria-label=\"Open graph for hostile &lt;run&gt;\""));
+    assert!(html.contains("page=3&amp;app=app&amp;q=run&amp;status=failed"));
+    assert!(html.contains(
+        "<li class=\"trace-row-item status-failed\"><a class=\"trace-row\" href=\"/traces/odd%2F%3C%26id\">"
+    ));
+    Ok(())
+}
+
+#[test]
+fn trace_views_share_one_accessible_header_and_graph_has_no_canvas_heading() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let stored = trace_for_render(&snapshot, "trace_1");
+    for (page, active) in [
+        (render_trace_page(&stored)?, "List"),
+        (render_graph_page(&stored)?, "Graph"),
+    ] {
+        assert_eq!(page.matches("<h1").count(), 1);
+        assert!(page.contains("All traces"));
+        assert!(page.contains("trace-meta"));
+        assert!(page.contains(&format!(
+            "aria-current=\"page\" href=\"/traces/trace_1{}\">{active}</a>",
+            if active == "Graph" { "/graph" } else { "" }
+        )));
+        assert!(page.find("<h1").unwrap() < page.find("view-switch").unwrap());
+    }
+    let graph = render_graph_page(&stored)?;
+    assert!(!graph.contains("graph-title"));
+    Ok(())
+}
+
+#[test]
 fn ui_pages_render_traces() -> Result<()> {
     let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
     let mut store = SqliteStore::open_or_create(&temp_db())?;
@@ -323,7 +370,7 @@ fn ui_pages_render_traces() -> Result<()> {
     );
     assert!(index.contains("Captured traces"));
     assert!(index.contains("2 traces"));
-    assert!(index.contains("trace-row status-failed"));
+    assert!(index.contains("trace-row-item status-failed"));
     assert!(!index.contains("role=\"listitem\""));
     assert!(index.contains("/traces/trace_1"));
     assert!(index.contains("agent.run"));

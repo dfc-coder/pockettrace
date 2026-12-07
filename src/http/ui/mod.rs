@@ -80,12 +80,12 @@ pub(crate) fn render_trace_list(
     } else {
         html.push_str("<div class=\"trace-columns\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span></div><ul class=\"trace-list\" role=\"list\" aria-label=\"Captured traces\">");
         for trace in traces {
+            let encoded_id = url_encode_path_segment(&trace.id);
+            let safe_name = html_escape(&trace.name);
             let _ = write!(
                 html,
-                "<li><a class=\"trace-row {}\" href=\"/traces/{}\"><span class=\"trace-label\"><strong>{}</strong><small>{}</small></span><span class=\"duration\">{} ms</span>{}</a></li>",
+                "<li class=\"trace-row-item {}\"><a class=\"trace-row\" href=\"/traces/{encoded_id}\"><span class=\"trace-label\"><strong>{safe_name}</strong><small>{}</small></span><span class=\"duration\">{} ms</span>{}</a><a class=\"graph-row-link\" href=\"/traces/{encoded_id}/graph\" aria-label=\"Open graph for {safe_name}\">Graph</a></li>",
                 status_class(&trace.status),
-                url_encode_path_segment(&trace.id),
-                html_escape(&trace.name),
                 html_escape(display_app(&trace.app)),
                 trace.duration_ms,
                 status(&trace.status)
@@ -140,6 +140,20 @@ fn status(value: &str) -> String {
     )
 }
 
+fn render_trace_header(stored: &StoredTrace, graph: bool) -> String {
+    let trace = &stored.trace;
+    let trace_url = url_encode_path_segment(&trace.id);
+    format!(
+        "<header class=\"trace-header\"><a class=\"back\" href=\"/\">← All traces</a><h1 class=\"trace-title\">{}</h1><div class=\"trace-meta\">{}<span class=\"duration\">{} ms</span><span>{}</span></div><nav class=\"view-switch\" aria-label=\"Trace view\"><a {} href=\"/traces/{trace_url}\">List</a><a {} href=\"/traces/{trace_url}/graph\">Graph</a></nav></header>",
+        html_escape(&trace.name),
+        status(&trace.status),
+        trace.duration_ms,
+        html_escape(display_app(&trace.app)),
+        if graph { "" } else { "aria-current=\"page\"" },
+        if graph { "aria-current=\"page\"" } else { "" }
+    )
+}
+
 pub(crate) fn render_graph_page(stored: &StoredTrace) -> Result<String> {
     let parents: std::collections::HashMap<&str, usize> = stored
         .spans
@@ -189,10 +203,9 @@ pub(crate) fn render_graph_page(stored: &StoredTrace) -> Result<String> {
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     let page = format!(
-        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\"><nav class=\"view-switch\" aria-label=\"Trace view\"><a href=\"/traces/{}\">List</a><a aria-current=\"page\" href=\"/traces/{}/graph\">Graph</a></nav><noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
+        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\">{}<noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
         page_start(&format!("{} — Graph", stored.trace.name)),
-        url_encode_path_segment(&stored.trace.id),
-        url_encode_path_segment(&stored.trace.id),
+        render_trace_header(stored, true),
         url_encode_path_segment(&stored.trace.id)
     );
     Ok(page)
@@ -203,15 +216,10 @@ pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     let count = stored.spans.len();
     let noun = if count == 1 { "span" } else { "spans" };
     let mut html = format!(
-        "{}<main class=\"workspace report\"><a class=\"back\" href=\"/\">← All traces</a><h1 class=\"trace-title\">{}</h1><div class=\"trace-meta\">{}<span class=\"duration\">{} ms</span><span>{}</span></div><section class=\"execution\" aria-labelledby=\"execution-path\"><header class=\"section-heading\"><h2 id=\"execution-path\">Execution path</h2><span>{count} {noun}</span></header>",
+        "{}<main class=\"workspace report\">{}<section class=\"execution\" aria-labelledby=\"execution-path\"><header class=\"section-heading\"><h2 id=\"execution-path\">Execution path</h2><span>{count} {noun}</span></header>",
         page_start(&format!("{} — PocketTrace", trace.name)),
-        html_escape(&trace.name),
-        status(&trace.status),
-        trace.duration_ms,
-        html_escape(display_app(&trace.app))
+        render_trace_header(stored, false)
     );
-    let trace_url = url_encode_path_segment(&trace.id);
-    html.push_str(&format!("<nav class=\"view-switch\" aria-label=\"Trace view\"><a aria-current=\"page\" href=\"/traces/{trace_url}\">List</a><a href=\"/traces/{trace_url}/graph\">Graph</a></nav>"));
 
     if count == 0 {
         html.push_str("<p class=\"quiet\">No spans captured for this trace.</p>");

@@ -325,8 +325,6 @@ function mountGraph(data, root) {
   svg.setAttribute('aria-hidden', 'true');
   layer.append(svg);
 
-  const title = h('h1', 'graph-title');
-  title.append(h('span', 'graph-title-name', data.trace.name), h('span', `graph-title-status state-${data.trace.state}`, data.trace.status));
   const pill = h('span', 'graph-failure-pill');
   const nextButton = button('', 'Next failure');
   const failures = h('div', 'graph-failures');
@@ -340,7 +338,7 @@ function mountGraph(data, root) {
   const notice = h('div', 'graph-notice');
   notice.setAttribute('role', 'status');
   const overlay = h('div', 'graph-overlay');
-  overlay.append(title, failures, zoomBar, notice);
+  overlay.append(failures, zoomBar, notice);
   canvas.append(layer, overlay);
 
   const panel = h('aside', 'graph-detail');
@@ -668,7 +666,7 @@ function mountGraph(data, root) {
 
   let drag = null;
   canvas.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('.graph-card, button, a, .graph-title, .graph-failures')) return;
+    if (event.button !== 0 || event.target.closest('.graph-card, button, a, .graph-failures')) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, tx, ty, moved: false };
     canvas.setPointerCapture(event.pointerId);
   });

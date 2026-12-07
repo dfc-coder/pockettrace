@@ -81,12 +81,15 @@ h2 { font-size: 1.15rem; line-height: 1.3; }
   align-items: center;
   padding-inline: 1rem;
 }
+.trace-row-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; border-bottom: 1px solid var(--rule); }
+.trace-row-item.status-failed { box-shadow: inset 3px 0 var(--error); }
+.graph-row-link { display: inline-flex; align-items: center; justify-content: center; min-width: 4.5rem; min-height: 2.5rem; margin: auto 0.65rem; padding: 0.35rem 0.65rem; border: 1px solid var(--rule); border-radius: 3px; font-size: .85rem; font-weight: 650; text-decoration: none; }
+.graph-row-link:hover, .graph-row-link:focus-visible { background: var(--ink); color: var(--sheet); }
 .trace-columns { padding-block: 0.5rem; color: var(--muted); font-size: 0.85rem; font-weight: 650; }
 .trace-list { background: var(--sheet); border-top: 1px solid var(--rule); }
 .trace-row {
   text-decoration: none;
   padding-block: 0.7rem;
-  border-bottom: 1px solid var(--rule);
   min-height: 3.75rem;
 }
 .trace-row:hover { background: #efeee1; }
@@ -101,14 +104,16 @@ h2 { font-size: 1.15rem; line-height: 1.3; }
 .status-running { color: #75520b; }
 .status-unknown { color: var(--muted); }
 .status-failed { color: var(--error); }
-.trace-row.status-failed { box-shadow: inset 3px 0 var(--error); }
-.trace-row { color: var(--ink); }
+.trace-row-item .trace-row { color: var(--ink); }
 .empty { background: var(--sheet); border-block: 1px solid var(--rule); padding: 1.1rem; }
 .empty p { margin-top: 0.45rem; color: var(--muted); overflow-wrap: anywhere; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-top: 0.85rem; }
 .pager a { padding: 0.4rem 0; }
 
-.back { display: inline-block; margin-bottom: 0.95rem; padding-block: 0.35rem; font-size: 0.9rem; }
+.trace-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.3rem 1.5rem; width: min(62rem, calc(100% - 2.5rem)); margin: 2rem auto 0; }
+.trace-header .back { grid-column: 1 / -1; }
+.trace-header .view-switch { grid-column: 1 / -1; justify-self: start; margin-top: 0.4rem; }
+.back { display: inline-block; padding-block: 0.35rem; font-size: 0.9rem; }
 .trace-title { font-size: clamp(1.4rem, 3.2vw, 2.35rem); }
 .trace-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; color: var(--muted); margin-top: 0.8rem; }
 .trace-meta span { overflow-wrap: anywhere; min-width: 0; }
@@ -142,8 +147,11 @@ pre { margin: 0; padding: 0.75rem; background: #252b28; color: #f6f4e8; white-sp
   .masthead-note { font-size: 0.78rem; text-align: right; }
   .workspace { width: calc(100% - 2rem); margin-block: 1.65rem 3rem; }
   .trace-columns { display: none; }
-  .trace-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.65rem; padding-inline: 0.7rem; }
+  .trace-header { width: calc(100% - 2rem); margin-top: 1rem; gap: 0.35rem; }
+  .trace-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.5rem; padding-inline: 0.7rem; }
   .trace-label { grid-column: 1 / -1; }
+  .trace-row-item { grid-template-columns: minmax(0, 1fr) auto; }
+  .graph-row-link { min-width: 3.5rem; margin-inline: 0.35rem; padding-inline: 0.4rem; }
   .trace-row .status, .span-line .status { justify-self: end; }
   .span-line { grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.15rem 0.5rem; }
   .span-line strong { grid-column: 2 / -1; }
@@ -156,10 +164,11 @@ pre { margin: 0; padding: 0.75rem; background: #252b28; color: #f6f4e8; white-sp
   @view-transition { navigation: auto; }
   ::view-transition-group(root) { animation-duration: 165ms; animation-timing-function: var(--release); }
 
-  .search-controls button {
+  .search-controls button, .graph-row-link, .view-switch a {
     transition: transform 115ms var(--release), background-color 115ms, color 115ms;
   }
-  .search-controls button:active { transform: translateY(1px); }
+  .search-controls button:active, .graph-row-link:active, .view-switch a:active { transform: translateY(1px); }
+  .view-switch a:focus-visible, .graph-row-link:focus-visible { outline-offset: 2px; }
   .trace-row { transition: background-color 135ms; }
   .trace-row .trace-label { transition: transform 150ms var(--release); }
   .trace-row:focus-visible .trace-label { transform: translateX(3px); }
