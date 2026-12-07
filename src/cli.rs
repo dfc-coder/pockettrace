@@ -165,9 +165,13 @@ fn delete_command(mut args: impl Iterator<Item = String>, db_path: &Path) -> Res
             bail!("usage: pockettrace help");
         }
         let Some(outcome) = store.delete_trace(&target)? else {
-            bail!("trace not found: {target}");
+            bail!("trace not found: {}", crate::render::single_line(&target));
         };
-        println!("deleted trace {target} ({} spans)", outcome.spans);
+        println!(
+            "deleted trace {} ({} spans)",
+            crate::render::single_line(&target),
+            outcome.spans
+        );
         if !outcome.wal_truncated {
             eprintln!(
                 "warning: write-ahead log was not truncated; deleted content may remain in it until the server is idle"
@@ -194,7 +198,11 @@ pub fn list_text(db_path: &Path, filter: &TraceFilter) -> Result<String> {
     for trace in traces {
         out.push_str(&format!(
             "{}\t{}\t{}\t{}ms\t{}\n",
-            trace.id, trace.app, trace.status, trace.duration_ms, trace.name
+            crate::render::single_line(&trace.id),
+            crate::render::single_line(&trace.app),
+            crate::render::single_line(&trace.status),
+            trace.duration_ms,
+            crate::render::single_line(&trace.name)
         ));
     }
     if out.is_empty() {
@@ -206,7 +214,10 @@ pub fn list_text(db_path: &Path, filter: &TraceFilter) -> Result<String> {
 pub fn export_markdown(db_path: &Path, trace_id: &str) -> Result<String> {
     let store = SqliteStore::open(db_path)?;
     let Some(trace) = store.load_trace(trace_id)? else {
-        bail!("trace not found: {trace_id}; try pockettrace list or pockettrace search <query>");
+        bail!(
+            "trace not found: {}; try pockettrace list or pockettrace search <query>",
+            crate::render::single_line(trace_id)
+        );
     };
     Ok(crate::export::trace_markdown(&trace))
 }
@@ -214,7 +225,7 @@ pub fn export_markdown(db_path: &Path, trace_id: &str) -> Result<String> {
 pub fn tree_text(db_path: &Path, trace_id: &str) -> Result<String> {
     let store = SqliteStore::open(db_path)?;
     let Some(trace) = store.load_trace(trace_id)? else {
-        bail!("trace not found: {trace_id}");
+        bail!("trace not found: {}", crate::render::single_line(trace_id));
     };
     Ok(render_trace_tree_text(&trace))
 }
@@ -278,6 +289,41 @@ mod tests {
         let db = root.join("store.db");
         ingest_file(&db, &input).unwrap();
         assert!(db.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_and_search_escape_terminal_control_and_bidi_characters() {
+        let root = std::env::temp_dir().join(format!("pockettrace-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("snapshot.json");
+        let hostile = "x\u{1b}]0;PWN\u{7}\u{1b}[2J\u{9b}31m\u{202e}\r";
+        let body = serde_json::json!({"schema_version":1,"traces":[
+            {"id":hostile,"app":hostile,"name":hostile,"duration_ms":1,"status":hostile}],"spans":[]});
+        std::fs::write(&input, body.to_string()).unwrap();
+        let db = root.join("store.db");
+        ingest_file(&db, &input).unwrap();
+        let filter = crate::storage::TraceFilter::default();
+        let listed = super::list_text(&db, &filter).unwrap();
+        let searched = super::list_text(
+            &db,
+            &crate::storage::TraceFilter {
+                q: "PWN".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for out in [listed, searched] {
+            assert!(out.contains("PWN"));
+            assert!(
+                out.chars().all(|c| c == '\n'
+                    || c == '\t'
+                    || !(c.is_control() || crate::render::is_invisible_format(c))),
+                "{out:?}"
+            );
+            assert_eq!(out.matches('\n').count(), 1);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

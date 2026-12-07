@@ -6,6 +6,8 @@ use crate::config::{
     MAX_ID_LEN, MAX_NAME_LEN, MAX_PAYLOAD_FIELD_BYTES, MAX_SPANS, MAX_STATUS_LEN, MAX_TRACES,
 };
 
+use crate::render::single_line;
+
 use super::{Payload, Snapshot, Span, Trace};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -34,6 +36,9 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
 
 fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
     for trace in traces {
+        if trace.duration_ms > i64::MAX as u64 {
+            bail!("trace duration_ms is too large");
+        }
         validate_id("trace id", &trace.id)?;
         validate_len("trace app", &trace.app, MAX_NAME_LEN)?;
         validate_len("trace name", &trace.name, MAX_NAME_LEN)?;
@@ -45,6 +50,9 @@ fn validate_trace_fields(traces: &[Trace]) -> Result<()> {
 
 fn validate_span_fields(spans: &[Span]) -> Result<()> {
     for span in spans {
+        if span.duration_ms > i64::MAX as u64 {
+            bail!("span duration_ms is too large");
+        }
         validate_id("span id", &span.id)?;
         validate_id("span trace_id", &span.trace_id)?;
         if let Some(parent_id) = &span.parent_span_id {
@@ -92,7 +100,7 @@ fn validate_trace_ids(traces: &[Trace]) -> Result<HashSet<&str>> {
     let mut trace_ids = HashSet::new();
     for trace in traces {
         if !trace_ids.insert(trace.id.as_str()) {
-            bail!("duplicate trace id: {}", trace.id);
+            bail!("duplicate trace id: {}", single_line(&trace.id));
         }
     }
     Ok(trace_ids)
@@ -105,13 +113,13 @@ fn validate_span_ids_and_trace_refs<'a>(
     let mut span_trace_ids = HashMap::new();
     for span in spans {
         if span_trace_ids.contains_key(span.id.as_str()) {
-            bail!("duplicate span id: {}", span.id);
+            bail!("duplicate span id: {}", single_line(&span.id));
         }
         if !trace_ids.contains(span.trace_id.as_str()) {
             bail!(
                 "span {} references missing trace_id: {}",
-                span.id,
-                span.trace_id
+                single_line(&span.id),
+                single_line(&span.trace_id)
             );
         }
         span_trace_ids.insert(span.id.as_str(), span.trace_id.as_str());
@@ -159,17 +167,17 @@ fn validate_parent_span_refs(spans: &[Span], span_trace_ids: &HashMap<&str, &str
             let Some(parent_trace_id) = span_trace_ids.get(parent_id.as_str()) else {
                 bail!(
                     "span {} references missing parent_span_id: {}",
-                    span.id,
-                    parent_id
+                    single_line(&span.id),
+                    single_line(parent_id)
                 );
             };
             if *parent_trace_id != span.trace_id {
                 bail!(
                     "span {} parent {} belongs to trace {} not {}",
-                    span.id,
-                    parent_id,
-                    parent_trace_id,
-                    span.trace_id
+                    single_line(&span.id),
+                    single_line(parent_id),
+                    single_line(parent_trace_id),
+                    single_line(&span.trace_id)
                 );
             }
         }

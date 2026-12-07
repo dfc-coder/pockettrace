@@ -75,8 +75,11 @@ impl SqliteStore {
     pub fn open_or_create(path: &Path) -> Result<Self> {
         if path == crate::config::db_path() {
             prepare_default_database(path)?;
-        } else if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        } else {
+            if let Some(parent) = path.parent() {
+                create_private_directories(parent)?;
+            }
+            create_private_file(path)?;
         }
         Self::connect(path, OpenFlags::default())
     }
@@ -148,10 +151,39 @@ fn check_default_file(path: &Path) -> Result<()> {
 
 fn check_default_writable(metadata: &fs::Metadata) -> Result<()> {
     #[cfg(unix)]
-    if metadata.permissions().mode() & 0o022 != 0 {
-        bail!("default database path is writable by group or others; see README.md persistence");
+    if metadata.permissions().mode() & 0o077 != 0 {
+        bail!("default database path is accessible by group or others; see README.md persistence");
     }
     let _ = metadata;
+    Ok(())
+}
+
+fn create_private_directories(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    match options.open(path) {
+        Ok(file) => drop(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
     Ok(())
 }
 
@@ -197,6 +229,64 @@ mod tests {
             0o600
         );
         drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_database_paths_create_private_files_without_chmodding_existing_files() {
+        let root =
+            std::env::temp_dir().join(format!("pockettrace-explicit-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("nested/store.db");
+        let store = SqliteStore::open_or_create(&path).unwrap();
+        drop(store);
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let store = SqliteStore::open_or_create(&path).unwrap();
+        drop(store);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_database_rejects_group_or_other_access() {
+        let root =
+            std::env::temp_dir().join(format!("pockettrace-access-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join(".pockettrace/pockettrace.db");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(
+            path.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(
+            super::check_default_writable(&std::fs::metadata(path.parent().unwrap()).unwrap())
+                .is_err()
+        );
+        std::fs::set_permissions(
+            path.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::check_default_writable(&std::fs::metadata(&path).unwrap()).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

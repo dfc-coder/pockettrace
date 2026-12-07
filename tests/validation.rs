@@ -143,3 +143,30 @@ fn examples_use_supported_schema() -> Result<()> {
     assert!(validate_snapshot(&invalid).is_err());
     Ok(())
 }
+
+#[test]
+fn validation_errors_escape_control_and_bidi_characters_in_ids() {
+    let hostile = "a\u{1b}[31m\u{202e}";
+    let duplicate = serde_json::json!({"schema_version":1,"traces":[
+        {"id":hostile,"name":"n","duration_ms":1,"status":"ok"},
+        {"id":hostile,"name":"n","duration_ms":1,"status":"ok"}],"spans":[]});
+    let missing_trace = serde_json::json!({"schema_version":1,"traces":[],"spans":[
+        {"id":hostile,"trace_id":hostile,"parent_span_id":null,"name":"n","duration_ms":1,"status":"ok"}]});
+    for body in [duplicate, missing_trace] {
+        let snapshot: Snapshot = serde_json::from_value(body).unwrap();
+        let message = format!("{:#}", validate_snapshot(&snapshot).unwrap_err());
+        assert!(message.contains("a\\u{1b}[31m\\u{202e}"), "{message:?}");
+        assert!(!message.contains('\u{1b}') && !message.contains('\u{202e}'));
+    }
+}
+
+#[test]
+fn oversized_durations_are_rejected() {
+    let trace = r#"{"traces":[{"id":"t","name":"n","duration_ms":9223372036854775808,"status":"ok"}],"spans":[]}"#;
+    let span = r#"{"traces":[{"id":"t","name":"n","duration_ms":1,"status":"ok"}],"spans":[{"id":"s","trace_id":"t","parent_span_id":null,"name":"n","duration_ms":9223372036854775808,"status":"ok"}]}"#;
+    for body in [trace, span] {
+        let snapshot: Snapshot = serde_json::from_str(body).unwrap();
+        let error = validate_snapshot(&snapshot).unwrap_err().to_string();
+        assert!(error.contains("duration_ms is too large"), "{error}");
+    }
+}

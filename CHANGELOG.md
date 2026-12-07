@@ -16,11 +16,21 @@
 
 ### Changed
 
+- Host and Origin checks no longer accept hard-coded port `4319` aliases.
+- HTTP requires one Host header and rejects malformed header names or numeric lengths.
+- Responses add no-store, CORP and tighter CSP directives; cross-site and same-site Fetch Metadata requests are rejected.
+- Payload export redacts more key names and credential-like strings, but remains partial.
+- The default `.pockettrace` directory and database must have no group or other access (`chmod 700 .pockettrace && chmod 600 .pockettrace/pockettrace.db` for older stores); new default and explicit `--db-path` databases are created private.
+- `list`, `search` and validation errors print ids and names with control and invisible characters escaped, so copy an id from `tree` or the UI if it contains them.
 - SDK send errors include the bounded server reason; Rust SDK `SdkError` is no
   longer `Copy`.
 
 ### Fixed
 
+- Terminal output and Markdown JSON escape control and invisible format characters.
+- Oversized durations are rejected, huge page numbers are clamped, and snapshot queries route correctly.
+- Snapshot parse reasons no longer echo invalid sender values.
+- Markdown export no longer hides keys such as `class_name` and also redacts `passphrase` and `access_key`.
 - Spans at the same level are shown in snapshot (creation) order instead of by
   id, in the inspector, `tree` and `export`.
 - Search treats `%` and `_` literally.

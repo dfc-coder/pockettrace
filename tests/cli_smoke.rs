@@ -209,7 +209,7 @@ fn default_storage_is_private_with_umask_022_and_refuses_unsafe_existing_directo
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
     let output = run_output(bin, &cwd, &["list"]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("writable by group or others"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("accessible by group or others"));
     fs::remove_dir_all(cwd).unwrap();
 }
 

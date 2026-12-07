@@ -92,7 +92,7 @@ Outputs:
 - `list`: prints a tab-separated trace list.
 - `search`: prints the same list filtered by substring.
 - `export`: writes one Markdown trace report to stdout.
-- `export` redacts conservative sensitive keys in payload JSON.
+- `export` partially redacts conservative sensitive keys and credential-like strings in payload JSON; it is not a sanitizer.
 - `export` leaves the local DB/UI unredacted.
 - `ingest`: imports one snapshot JSON file into the local SQLite DB.
 - `validate`: parses and validates one snapshot JSON file without storing it.
@@ -133,7 +133,8 @@ with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 | `409` | Trace or span ID conflicts with stored contents | `conflict: <message>\n` |
 | `413` | Request body exceeds 1 MiB | Generic |
 | `415` | Unsupported content type | Generic |
-| `403` | Host or Origin is not allowed | Generic |
+| `400` | Malformed request: missing or duplicate `Host`, duplicate `Origin`/`Sec-Fetch-Site`, invalid header name or `Content-Length` | `bad request\n` |
+| `403` | Host or Origin is not allowed, or `Sec-Fetch-Site` is `cross-site`/`same-site` | Generic |
 | `500` | Unexpected server failure | `internal server error\n` |
 
 The `400` reason and `409` message are one line and at most 200 characters.

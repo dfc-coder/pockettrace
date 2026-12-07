@@ -8,18 +8,26 @@ use crate::{
 };
 
 const REDACTED: &str = "[REDACTED]";
-const SENSITIVE_KEYS: [&str; 10] = [
+const SENSITIVE_KEYS: [&str; 16] = [
     "password",
     "passwd",
     "pwd",
     "token",
     "secret",
-    "api_key",
     "apikey",
     "authorization",
     "cookie",
     "email",
+    "bearer",
+    "credential",
+    "privatekey",
+    "session",
+    "jwt",
+    "passphrase",
+    "accesskey",
 ];
+// Short names that would match unrelated keys (class_name, author) as substrings.
+const SENSITIVE_EXACT_KEYS: [&str; 3] = ["auth", "xauth", "ssn"];
 
 pub fn trace_markdown(trace: &StoredTrace) -> String {
     let mut out = String::new();
@@ -99,11 +107,20 @@ fn render_json_section(out: &mut String, title: &str, value: &Value) {
     let _ = writeln!(out);
     let _ = writeln!(out, "## {title}");
     let _ = writeln!(out, "```json");
-    let _ = writeln!(
-        out,
-        "{}",
-        serde_json::to_string_pretty(&redacted).unwrap_or_default()
-    );
+    let json = serde_json::to_string_pretty(&redacted).unwrap_or_default();
+    let mut escaped = String::with_capacity(json.len());
+    for character in json.chars() {
+        if character != '\n'
+            && (character.is_control() || crate::render::is_invisible_format(character))
+        {
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                let _ = write!(escaped, "\\u{unit:04x}");
+            }
+        } else {
+            escaped.push(character);
+        }
+    }
+    let _ = writeln!(out, "{escaped}");
     let _ = writeln!(out, "```");
 }
 
@@ -112,7 +129,7 @@ fn redact_sensitive(value: Value) -> Value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    if is_sensitive_key(&key) {
+                    if is_sensitive_key(&key) || string_value_is_sensitive(&value) {
                         (key, Value::String(REDACTED.to_string()))
                     } else {
                         (key, redact_sensitive(value))
@@ -121,13 +138,34 @@ fn redact_sensitive(value: Value) -> Value {
                 .collect(),
         ),
         Value::Array(items) => Value::Array(items.into_iter().map(redact_sensitive).collect()),
+        Value::String(value) if value_is_sensitive(&value) => Value::String(REDACTED.to_string()),
         other => other,
     }
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    SENSITIVE_KEYS.iter().any(|needle| key.contains(needle))
+    let key: String = key
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| !matches!(character, '-' | '_' | ' '))
+        .collect();
+    SENSITIVE_EXACT_KEYS.contains(&key.as_str())
+        || SENSITIVE_KEYS.iter().any(|needle| key.contains(needle))
+}
+
+fn string_value_is_sensitive(value: &Value) -> bool {
+    value.as_str().is_some_and(value_is_sensitive)
+}
+
+fn value_is_sensitive(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("bearer ")
+        || lower.contains("authorization:")
+        || lower.split("://").skip(1).any(|rest| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|authority| authority.contains('@'))
+        })
 }
 
 #[cfg(test)]
@@ -137,7 +175,7 @@ mod tests {
         render::render_trace_tree_text,
     };
 
-    use super::trace_markdown;
+    use super::{Value, trace_markdown};
 
     #[test]
     fn markdown_metadata_is_literal_and_tree_cannot_close_fence() {
@@ -280,6 +318,106 @@ mod tests {
         };
         let rendered = render_trace_tree_text(&trace);
         assert!(rendered.contains("span 1ms ok"));
+    }
+
+    #[test]
+    fn markdown_redacts_normalized_keys_credentials_and_escapes_controls() {
+        let payload = serde_json::json!({
+            "api-key": "one", "API_KEY": "two", "private_key": "three", "Session": "four",
+            "credentials": "five", "ssn": "six", "Auth": "seven", "client-secret": "eight",
+            "author": "kept", "monkey": "kept", "keyboard": "kept", "authority": "kept",
+            "note": "Authorization: Bearer abc", "other": "https://u:pw@host/x",
+            "url": "https://host/x?a=1", "text": "email me", "control": "\u{009b}\u{007f}\u{202e}"
+        });
+        let trace = StoredTrace {
+            trace: Trace {
+                id: "t".into(),
+                app: String::new(),
+                name: "n".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    input: Some(payload.clone()),
+                    ..Payload::default()
+                },
+            },
+            spans: vec![],
+        };
+        let markdown = trace_markdown(&trace);
+        for secret in [
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "Bearer abc",
+            "u:pw",
+        ] {
+            assert!(!markdown.contains(secret), "leaked {secret}");
+        }
+        for kept in [
+            "author",
+            "monkey",
+            "keyboard",
+            "authority",
+            "https://host/x?a=1",
+            "email me",
+        ] {
+            assert!(markdown.contains(kept), "missing {kept}");
+        }
+        assert!(markdown.contains("\\u009b\\u007f\\u202e"));
+        let json = markdown
+            .split_once("```json\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let decoded: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded["control"], payload["control"]);
+    }
+
+    #[test]
+    fn markdown_redaction_avoids_substring_false_positives_and_escapes_astral_format_chars() {
+        let payload = serde_json::json!({
+            "class_name": "kept-class", "process_name": "kept-process", "business_name": "kept-biz",
+            "passphrase": "hidden-pass", "access_key": "hidden-access", "ssn": "hidden-ssn",
+            "url": "https://h?x=a@b", "tag": "a\u{e0041}b"
+        });
+        let trace = StoredTrace {
+            trace: Trace {
+                id: "t".into(),
+                app: String::new(),
+                name: "n".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    input: Some(payload.clone()),
+                    ..Payload::default()
+                },
+            },
+            spans: vec![],
+        };
+        let markdown = trace_markdown(&trace);
+        for kept in ["kept-class", "kept-process", "kept-biz", "https://h?x=a@b"] {
+            assert!(markdown.contains(kept), "missing {kept}");
+        }
+        for hidden in ["hidden-pass", "hidden-access", "hidden-ssn"] {
+            assert!(!markdown.contains(hidden), "leaked {hidden}");
+        }
+        assert!(markdown.contains("\\udb40\\udc41"));
+        let json = markdown
+            .split_once("```json\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let decoded: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded["tag"], payload["tag"]);
     }
 
     #[test]

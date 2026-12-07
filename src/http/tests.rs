@@ -634,6 +634,207 @@ fn shutdown_endpoint_stops_server() {
     assert!(TcpStream::connect(addr).is_err());
 }
 
+#[test]
+fn query_snapshot_import_and_huge_page_are_handled() {
+    let (addr, _) = start_test_server();
+    let body = snapshot_json(987);
+    let request = format!(
+        "POST /api/snapshots?x=1 HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    assert!(http_request(addr, &request).starts_with("HTTP/1.1 200 OK"));
+    assert!(get(addr, "/?page=18446744073709551615").starts_with("HTTP/1.1 200 OK"));
+    assert!(get(addr, "/partials/traces?page=999999999999999999").starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn host_required_and_fetch_metadata_rejections_are_controlled() {
+    let (addr, _) = start_test_server();
+    assert!(http_request(addr, "GET / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request"));
+    for path in ["/", "/api/events"] {
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nSec-Fetch-Site: same-site\r\n\r\n"
+        );
+        assert!(http_request(addr, &request).starts_with("HTTP/1.1 403 Forbidden"));
+    }
+}
+
+#[test]
+fn request_headers_are_strict() {
+    let (addr, _) = start_test_server();
+    let body = snapshot_json(990);
+    let post = |extra: &str| {
+        http_request(
+            addr,
+            &format!(
+                "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
+    for extra in [
+        "Host: 127.0.0.1:4319\r\n",
+        "Origin: http://127.0.0.1:4319\r\nOrigin: http://127.0.0.1:4319\r\n",
+        "Sec-Fetch-Site: none\r\nSec-Fetch-Site: same-origin\r\n",
+        "Bad Name: x\r\n",
+    ] {
+        assert!(
+            post(extra).starts_with("HTTP/1.1 400 Bad Request"),
+            "{extra:?}"
+        );
+    }
+    let plus = http_request(
+        addr,
+        &format!(
+            "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: +{}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(plus.starts_with("HTTP/1.1 400 Bad Request"));
+    let space = http_request(
+        addr,
+        "GET /health HTTP/1.1\r\nHost : 127.0.0.1:4319\r\n\r\n",
+    );
+    assert!(space.starts_with("HTTP/1.1 400 Bad Request"));
+    assert!(post("").starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn text_plain_snapshot_with_a_query_is_still_rejected() {
+    let (addr, db_path) = start_test_server();
+    let body = snapshot_json(991);
+    let response = http_request(
+        addr,
+        &format!(
+            "POST /api/snapshots?x=1 HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(response.starts_with("HTTP/1.1 415"));
+    assert_eq!(count_rows(&db_path, "traces").unwrap(), 0);
+}
+
+#[test]
+fn cross_site_fetch_metadata_is_rejected_and_same_origin_allowed() {
+    let (addr, db_path) = start_test_server();
+    let body = snapshot_json(992);
+    for site in ["cross-site", "same-site"] {
+        let response = http_request(
+            addr,
+            &format!(
+                "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nSec-Fetch-Site: {site}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{site}");
+    }
+    assert_eq!(count_rows(&db_path, "traces").unwrap(), 0);
+    for site in ["same-origin", "none"] {
+        let response = http_request(
+            addr,
+            &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nSec-Fetch-Site: {site}\r\n\r\n"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{site}");
+    }
+}
+
+#[test]
+fn responses_carry_cache_corp_and_csp_hardening() {
+    let (addr, _) = start_test_server();
+    for response in [
+        get(addr, "/"),
+        get(addr, "/nope-405"),
+        get(addr, "/traces/missing"),
+    ] {
+        for header in [
+            "Cache-Control: no-store\r\n",
+            "Cross-Origin-Resource-Policy: same-origin\r\n",
+            "base-uri 'none'; form-action 'self'\r\n",
+        ] {
+            assert!(
+                response.contains(header),
+                "missing {header:?} in {response:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn oversized_duration_is_rejected_and_parse_reasons_do_not_echo_values() {
+    let (addr, db_path) = start_test_server();
+    let huge = r#"{"schema_version":1,"traces":[{"id":"t","name":"n","duration_ms":18446744073709551615,"status":"ok"}],"spans":[]}"#;
+    let response = post_snapshot(addr, huge);
+    assert!(
+        response.starts_with("HTTP/1.1 400 Bad Request"),
+        "{response}"
+    );
+    assert!(response.contains("duration_ms is too large"));
+    assert_eq!(count_rows(&db_path, "traces").unwrap(), 0);
+    for (body, secret) in [
+        (
+            r#"{"schema_version":1,"traces":[{"id":"t","name":"n","duration_ms":"SECRET-TOKEN-abc123","status":"ok"}],"spans":[]}"#,
+            "SECRET-TOKEN-abc123",
+        ),
+        (
+            r#"{"schema_version":1,"traces":[{"id":"t","name":"n","duration_ms":{"password":"hunter2"},"status":"ok"}],"spans":[]}"#,
+            "hunter2",
+        ),
+        (
+            r#"{"schema_version":"SECRET-V","traces":[],"spans":[]}"#,
+            "SECRET-V",
+        ),
+    ] {
+        let response = post_snapshot(addr, body);
+        assert!(
+            response.starts_with("HTTP/1.1 400 Bad Request"),
+            "{response}"
+        );
+        assert!(!response.contains(secret), "echoed {secret}");
+        assert!(response.contains("expected") && response.contains("line 1 column"));
+    }
+}
+
+#[test]
+fn validation_reasons_escape_control_and_bidi_characters_in_ids() {
+    let (addr, _) = start_test_server();
+    let body = serde_json::json!({"schema_version":1,"traces":[
+        {"id":"a\u{1b}[31m\u{202e}","name":"n","duration_ms":1,"status":"ok"},
+        {"id":"a\u{1b}[31m\u{202e}","name":"n","duration_ms":1,"status":"ok"}],"spans":[]})
+    .to_string();
+    let response = post_snapshot(addr, &body);
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+    let reason = response.split("\r\n\r\n").nth(1).unwrap();
+    assert!(
+        !reason.contains('\u{1b}') && !reason.contains('\u{202e}'),
+        "{reason:?}"
+    );
+}
+
+#[test]
+fn sse_response_has_hardening_headers() {
+    let _guard = SSE_TEST_LOCK.lock().unwrap();
+    let (addr, _) = start_test_server();
+    let mut events = TcpStream::connect(addr).unwrap();
+    events
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    events
+        .write_all(format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+        .unwrap();
+    let head = read_until(&mut events, "\r\n\r\n");
+    for header in [
+        "Cache-Control: no-store\r\n",
+        "Cross-Origin-Resource-Policy: same-origin\r\n",
+        "base-uri 'none'; form-action 'self'\r\n",
+    ] {
+        assert!(head.contains(header), "missing {header:?} in {head:?}");
+    }
+    events.shutdown(Shutdown::Both).unwrap();
+    super::events::broadcast_trace_update();
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 static SSE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -645,7 +846,7 @@ fn snapshot_import_notifies_sse_clients() {
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .unwrap();
     events
-        .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+        .write_all(format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
         .unwrap();
     assert!(read_until(&mut events, "text/event-stream").contains("HTTP/1.1 200 OK"));
 
@@ -673,7 +874,7 @@ fn sse_limit_preserves_workers_for_requests_and_releases_slots() {
             .set_read_timeout(Some(std::time::Duration::from_secs(2)))
             .unwrap();
         stream
-            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .write_all(format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
             .unwrap();
         let response = read_until(&mut stream, "text/event-stream");
         assert!(
@@ -700,7 +901,7 @@ fn sse_limit_preserves_workers_for_requests_and_releases_slots() {
             .set_read_timeout(Some(std::time::Duration::from_millis(250)))
             .unwrap();
         replacement
-            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:4319\r\n\r\n")
+            .write_all(format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
             .unwrap();
         let response = read_until(&mut replacement, "text/event-stream");
         if response.contains("HTTP/1.1 200 OK") {

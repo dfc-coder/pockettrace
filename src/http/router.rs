@@ -49,6 +49,7 @@ pub(crate) fn handle_connection(
         }
     };
 
+    let (request_path, _) = split_path_query(&request.path);
     if let Some(host) = request.header("host")
         && !host_allowed(host, bind_address)
     {
@@ -73,7 +74,20 @@ pub(crate) fn handle_connection(
         );
     }
 
-    if request.method == "POST" && request.path == "/api/snapshots" {
+    if matches!(
+        request.header("sec-fetch-site"),
+        Some("cross-site" | "same-site")
+    ) {
+        eprintln!("security rejection: cross-site request");
+        return write_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            "forbidden\n",
+        );
+    }
+
+    if request.method == "POST" && request_path == "/api/snapshots" {
         let content_type = request
             .header("content-type")
             .map(|content_type| content_type.to_ascii_lowercase());
@@ -91,7 +105,7 @@ pub(crate) fn handle_connection(
         }
     }
 
-    if request.method == "POST" && request.path == "/api/shutdown" {
+    if request.method == "POST" && request_path == "/api/shutdown" {
         let response = write_response(
             &mut stream,
             "200 OK",
@@ -104,7 +118,7 @@ pub(crate) fn handle_connection(
         return response;
     }
 
-    if request.method == "GET" && request.path == "/api/events" {
+    if request.method == "GET" && request_path == "/api/events" {
         let Some(subscription) = events::subscribe() else {
             return write_response(
                 &mut stream,
@@ -116,7 +130,7 @@ pub(crate) fn handle_connection(
         return events::write_event_stream(stream, subscription);
     }
 
-    let snapshot = if request.method == "POST" && request.path == "/api/snapshots" {
+    let snapshot = if request.method == "POST" && request_path == "/api/snapshots" {
         let parsed = serde_json::from_slice::<Snapshot>(&request.body);
         let snapshot = match parsed {
             Ok(snapshot) => snapshot,
@@ -126,7 +140,7 @@ pub(crate) fn handle_connection(
                     &mut stream,
                     "400 Bad Request",
                     "text/plain; charset=utf-8",
-                    &format!("bad request: {}\n", reason(&err.to_string())),
+                    &format!("bad request: {}\n", parse_reason(&err)),
                 );
             }
         };
@@ -166,6 +180,22 @@ pub(crate) fn handle_connection(
     }
 }
 
+fn parse_reason(error: &serde_json::Error) -> String {
+    let message = error.to_string();
+    let sanitized = ["invalid type: ", "invalid value: "]
+        .iter()
+        .find_map(|prefix| message.strip_prefix(prefix).map(|rest| (*prefix, rest)))
+        .map(|(prefix, rest)| {
+            let ending = rest
+                .rfind(", expected ")
+                .map(|index| &rest[index..])
+                .unwrap_or("");
+            format!("{}{}", prefix.trim_end_matches(": "), ending)
+        })
+        .unwrap_or(message);
+    reason(&sanitized)
+}
+
 fn reason(message: &str) -> String {
     message
         .lines()
@@ -173,7 +203,7 @@ fn reason(message: &str) -> String {
         .unwrap_or_default()
         .chars()
         .map(|character| {
-            if character.is_control() {
+            if character.is_control() || crate::render::is_invisible_format(character) {
                 ' '
             } else {
                 character
@@ -187,9 +217,6 @@ fn reason(message: &str) -> String {
 }
 
 fn host_allowed(host: &str, bind_address: SocketAddr) -> bool {
-    if matches!(host, "localhost:4319" | "127.0.0.1:4319") {
-        return true;
-    }
     if bind_address.ip().is_loopback() {
         return host == bind_address.to_string()
             || ["localhost", "127.0.0.1", "[::1]"]
@@ -200,10 +227,9 @@ fn host_allowed(host: &str, bind_address: SocketAddr) -> bool {
 }
 
 fn origin_allowed(origin: &str, bind_address: SocketAddr) -> bool {
-    matches!(origin, "http://localhost:4319" | "http://127.0.0.1:4319")
-        || origin
-            .strip_prefix("http://")
-            .is_some_and(|host| host_allowed(host, bind_address))
+    origin
+        .strip_prefix("http://")
+        .is_some_and(|host| host_allowed(host, bind_address))
 }
 
 fn port_host(host: &str, port: u16) -> String {
@@ -304,7 +330,8 @@ fn split_path_query(path: &str) -> (&str, Option<&str>) {
 
 fn page_number(query: Option<&str>) -> usize {
     query_value(query, "page")
-        .and_then(|page| page.parse().ok())
+        .and_then(|page| page.parse::<usize>().ok())
+        .map(|page| page.min(1_000_000))
         .filter(|page| *page > 0)
         .unwrap_or(1)
 }
@@ -393,12 +420,12 @@ mod tests {
     }
 
     #[test]
-    fn configured_non_loopback_keeps_the_existing_local_allowlist() {
+    fn configured_non_loopback_has_no_allowed_hosts_or_origins() {
         let address = "192.0.2.10:4320".parse().unwrap();
         assert!(!host_allowed("192.0.2.10:4320", address));
-        assert!(host_allowed("127.0.0.1:4319", address));
+        assert!(!host_allowed("127.0.0.1:4319", address));
         assert!(!origin_allowed("http://192.0.2.10:4320", address));
-        assert!(origin_allowed("http://localhost:4319", address));
+        assert!(!origin_allowed("http://localhost:4319", address));
     }
 
     #[test]

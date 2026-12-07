@@ -3,7 +3,10 @@ use rusqlite::params;
 use serde_json::Value;
 use std::fmt;
 
-use crate::domain::{Payload, Snapshot, validate_snapshot};
+use crate::{
+    domain::{Payload, Snapshot, validate_snapshot},
+    render::single_line,
+};
 
 use super::SqliteStore;
 
@@ -12,11 +15,11 @@ pub struct ConflictError(String);
 
 impl ConflictError {
     fn trace(id: &str) -> Self {
-        Self(format!("conflicting trace id: {id}"))
+        Self(format!("conflicting trace id: {}", single_line(id)))
     }
 
     fn span(id: &str) -> Self {
-        Self(format!("conflicting span id: {id}"))
+        Self(format!("conflicting span id: {}", single_line(id)))
     }
 }
 

@@ -89,11 +89,30 @@ pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError>
         let Some((name, value)) = line.split_once(':') else {
             return Err(RequestError::Bad("malformed header"));
         };
-        let name = name.trim();
         if name.is_empty() {
             return Err(RequestError::Bad("empty header name"));
         }
+        if !name.bytes().all(is_token) {
+            return Err(RequestError::Bad("invalid header name"));
+        }
         headers.push((name.to_string(), value.trim().to_string()));
+    }
+
+    let host_count = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .count();
+    if host_count != 1 {
+        return Err(RequestError::Bad("invalid host header count"));
+    }
+    for single in ["origin", "sec-fetch-site"] {
+        let count = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(single))
+            .count();
+        if count > 1 {
+            return Err(RequestError::Bad("duplicate header"));
+        }
     }
 
     if headers
@@ -107,6 +126,9 @@ pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError>
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .map(|(_, value)| {
+            if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(RequestError::Bad("invalid content-length"));
+            }
             value
                 .parse::<usize>()
                 .map_err(|_| RequestError::Bad("invalid content-length"))
@@ -130,6 +152,10 @@ pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError>
         headers,
         body,
     })
+}
+
+fn is_token(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
 fn read_http_line(

@@ -45,6 +45,7 @@ pub fn count_rows(db_path: &std::path::Path, table: &str) -> Result<u64> {
 
 pub fn http_request(addr: SocketAddr, request: &str) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
+    let request = request.replace("127.0.0.1:4319", &addr.to_string());
     stream.write_all(request.as_bytes()).unwrap();
     stream.shutdown(Shutdown::Write).ok();
     let mut response = String::new();

@@ -61,8 +61,8 @@ curl -i -X POST http://127.0.0.1:4319/api/snapshots \
 ```
 
 Attach the Markdown report to a PR or send it to another developer. The export
-redacts conservative sensitive keys in payload JSON only; the local DB and UI
-remain unredacted. PocketTrace does not upload telemetry.
+redacts conservative sensitive keys and credential-like strings in payload JSON only; the local DB and UI
+remain unredacted. Redaction is partial and is not a sanitizer. PocketTrace does not upload telemetry.
 
 Stop the server with:
 
@@ -234,9 +234,13 @@ non-loopback addresses are rejected before the listener or database opens.
 
 The HTTP boundary enforces:
 
-- Host and Origin allowlists accept the configured loopback address/port, plus
-  the existing `localhost:4319` and `127.0.0.1:4319` aliases.
+- Host and Origin allowlists accept the configured loopback address and its port only.
 - Missing `Origin` is allowed for curl and local instrumentation clients.
+- Exactly one `Host` header is required; duplicate `Origin` or `Sec-Fetch-Site`
+  headers, non-token header names and non-digit `Content-Length` values are `400`.
+- Requests with `Sec-Fetch-Site: cross-site` or `same-site` get `403`, including a
+  link followed from another site or another local port. `same-origin`, `none`
+  and a missing header (curl, SDKs) are allowed.
 - Request-line and header limits, a 15-second total request-read deadline, a
   1 MiB body limit, and a path limit.
 - Strict request-line/header/Content-Length parsing.
@@ -252,8 +256,11 @@ HTML responses include:
 - `Content-Type: text/html; charset=utf-8`
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
+- `Cache-Control: no-store`
+- `Cross-Origin-Resource-Policy: same-origin`
 - `Content-Security-Policy: default-src 'none'; script-src 'self';
-  connect-src 'self'; style-src 'self'; frame-ancestors 'none'`
+  connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none';
+  form-action 'self'`
 
 Trace ids, app names, trace/span names, statuses, payload JSON, and errors are
 escaped before rendering. The reactive UI uses only local `/assets/app.css` and
@@ -266,9 +273,10 @@ PocketTrace stores data in `.pockettrace/pockettrace.db`.
 
 On Unix, a fresh default `.pockettrace` directory is created with mode `0700`
 and a new default database with mode `0600`, without changing process umask.
-Existing files and custom database paths are not chmodded. The default path
-rejects symlinks and, on Unix, directories or database files writable by group
-or others. Use a working directory you control. Other platforms use platform defaults.
+Existing files and their permissions are never changed. New custom database paths
+use mode `0700` for created directories and `0600` for the database file. The
+default path rejects symlinks and, on Unix, directories or database files with
+any group or other access. Keep the directory private with `chmod 700 .pockettrace && chmod 600 .pockettrace/pockettrace.db`. Use a working directory you control. Other platforms use platform defaults.
 
 For an existing database, stop PocketTrace and any other SQLite writers first.
 Back up using SQLite's backup API or a quiescent checkpointed copy; never drop
