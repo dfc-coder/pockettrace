@@ -189,7 +189,7 @@ pub(crate) fn render_graph_page(stored: &StoredTrace) -> Result<String> {
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     let page = format!(
-        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\"><nav><a href=\"/traces/{}\">List</a> | <a aria-current=\"page\" href=\"/traces/{}/graph\">Graph</a></nav><noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
+        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\"><nav class=\"view-switch\" aria-label=\"Trace view\"><a href=\"/traces/{}\">List</a><a aria-current=\"page\" href=\"/traces/{}/graph\">Graph</a></nav><noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
         page_start(&format!("{} — Graph", stored.trace.name)),
         url_encode_path_segment(&stored.trace.id),
         url_encode_path_segment(&stored.trace.id),
@@ -211,7 +211,7 @@ pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
         html_escape(display_app(&trace.app))
     );
     let trace_url = url_encode_path_segment(&trace.id);
-    html.push_str(&format!("<nav class=\"view-switch\"><a aria-current=\"page\" href=\"/traces/{trace_url}\">List</a> | <a href=\"/traces/{trace_url}/graph\">Graph</a></nav>"));
+    html.push_str(&format!("<nav class=\"view-switch\" aria-label=\"Trace view\"><a aria-current=\"page\" href=\"/traces/{trace_url}\">List</a><a href=\"/traces/{trace_url}/graph\">Graph</a></nav>"));
 
     if count == 0 {
         html.push_str("<p class=\"quiet\">No spans captured for this trace.</p>");

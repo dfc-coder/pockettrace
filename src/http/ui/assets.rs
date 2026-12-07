@@ -44,6 +44,14 @@ code, pre, .duration, .trace-label strong, .trace-title, .span-line strong { fon
   letter-spacing: -0.06em;
 }
 .masthead-note, .result-count, .quiet, .section-heading > span { color: var(--muted); font-size: 0.9rem; }
+.view-switch { display: inline-flex; margin: 1rem 0 0; border: 1px solid #797c70; border-radius: 3px; overflow: hidden; }
+.view-switch a { min-height: 2.5rem; padding: 0.4rem 1.1rem; display: inline-flex; align-items: center; font-size: 0.9rem; font-weight: 650; text-decoration: none; background: var(--sheet); }
+.view-switch a + a { border-left: 1px solid #797c70; }
+.view-switch a[aria-current='page'] { background: var(--ink); color: var(--sheet); }
+.graph-page > .view-switch { display: flex; margin: 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: var(--sheet); padding: 0.5rem 1.25rem; gap: 0; overflow: visible; }
+.graph-page > .view-switch a { border: 1px solid #797c70; }
+.graph-page > .view-switch a:first-child { border-radius: 3px 0 0 3px; }
+.graph-page > .view-switch a:last-child { border-radius: 0 3px 3px 0; border-left: 0; }
 .workspace { width: min(62rem, calc(100% - 2.5rem)); margin: 3rem auto 5rem; }
 h1 { font-size: clamp(1.8rem, 3.5vw, 2.65rem); line-height: 1.12; letter-spacing: -0.045em; overflow-wrap: anywhere; }
 h2 { font-size: 1.15rem; line-height: 1.3; }

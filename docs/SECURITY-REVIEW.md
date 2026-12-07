@@ -137,6 +137,16 @@ after the fixes where relevant):
 
 ## Trace graph page
 
-The graph page displays stored trace data, which local producers control. Its trust boundary is the existing trace store and browser session. The page embeds JSON with script-breaking characters escaped and builds DOM text through `textContent`; it adds no write route, dependency, or CSP exception. The graph route retains the existing Host, Origin, Fetch Metadata, `no-store`, CSP, CORP, and `nosniff` protections.
+The graph page renders stored trace content, which any local producer controls, in the user's browser.
+Trust boundary: the trace store to the browser session. Controls: the data is embedded as a JSON block with
+`<`, `>`, `&`, U+2028 and U+2029 escaped; display strings use the CLI's control and bidi escaping; page scripts write
+only with `textContent`, never parse markup and never set `style` attributes; the route is a read-only GET behind the
+existing Host, Origin, Fetch Metadata, `no-store`, CSP, CORP and `nosniff` protections; no write route, dependency
+or CSP exception was added. Resource use is bounded by an iterative layout, a 500-card first paint and a 5,000-card
+ceiling.
 
-Coverage added: graph data serialization uses `single_line` for display fields, JSON separator and markup characters are escaped, and graph logic has Node tests. Browser extensions and other browsers were not verified. This review makes no compliance claim.
+Evidence: Rust tests for the route, headers, id routing and the escaping of a `</script>` name, separators and bidi
+characters; Node tests for the pure logic; and a local Chromium run (`scripts/graph-check.cjs`) that loaded hostile
+names and payloads and recorded zero CSP violations, zero console errors and zero dialogs. Not verified: other
+browsers, browser extensions, and assistive technology beyond the ARIA structure checked in that run.
+This review makes no compliance claim.

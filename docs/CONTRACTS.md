@@ -1,9 +1,5 @@
 # PocketTrace contracts
 
-## Trace graph HTTP reference
-
-`GET /traces/<id>/graph` returns the graph page for a stored trace. It loads same-origin `/assets/graph.js` and `/assets/graph.css`; it introduces no JSON API. The page is a snapshot at load. See [HTTP reference](REFERENCE.md#trace-graph).
-
 ## Snapshot schema v1
 
 PocketTrace ingests one JSON document with this shape:
@@ -127,6 +123,41 @@ with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 - `POST /api/snapshots` ingests one snapshot JSON document.
 - content type: `application/json`
 - ingest is local-first and bounded by the HTTP request limits
+
+#### Trace pages
+
+- `GET /` lists traces; `GET /traces/<id>` is the list view of one trace.
+- `GET /traces/<id>/graph` is the graph view of the same trace. Both pages carry a `List | Graph` switch.
+  The graph is an alternative view: the list remains the default and the no-JavaScript fallback.
+- The route is chosen by a trailing raw `/graph` on the part after `/traces/`, before the id is decoded.
+  An id that contains `/` is always percent-encoded in links (`/traces/a%2Fgraph` is the list page of `a/graph`,
+  `/traces/a%2Fgraph/graph` its graph). A hand-typed raw `/traces/a/graph` opens the graph of `a`.
+- The graph page loads only `/assets/graph.js` (an ES module) and `/assets/graph.css`, and adds no JSON API.
+  It is a snapshot taken when the page loads (reload for new data); selection, collapse and zoom are not in the URL;
+  printing is not supported (use the list view).
+- The CSP is unchanged. Scripts cannot set `style` attributes (they would be blocked), so the graph moves cards
+  through CSSOM transforms and writes every piece of trace content with `textContent`.
+
+Data block. The page embeds one `<script type="application/json" id="graph-data">`:
+`trace` has `id`, `app`, `name`, `status`, `state`, `duration_ms`, `error`, `input`, `output`, `attributes`;
+`spans` is in stored order and each span has `id`, `name`, `status`, `state`, `duration_ms`, `parent` (index of the
+parent span, or `null` for a root), `orphan` (its `parent_span_id` names a span that is not in the trace), and the
+same four payload fields. `state` is `ok`, `failed`, `running` or `unknown`, computed once by the server with the
+same classification as the list view. Display strings pass through the CLI's `single_line` escaping (a bidi override
+appears as the text `\u{202e}`), and the serialized JSON has `<`, `>`, `&`, U+2028 and U+2029 escaped as `\u` sequences.
+
+Behaviour worth knowing:
+
+- Opens on the first failure origin (a failed span with no failed child, in stored order) with a `Failure 1 of N`
+  pill; `Next failure` or `f` cycles. With no failure it fits the whole graph.
+- At most 500 cards are drawn on first paint (the path to the first failure is always open, the rest is collapsed with
+  a `+N` badge); never more than 5,000 at once. A single card with more than 500 children that holds the first
+  failure is opened anyway, up to the ceiling.
+- Pan: drag or wheel. Zoom 25% to 200%: Ctrl or Cmd + wheel, `+`/`-`, `0` reset, `1` or the Fit button to fit
+  (a graph too deep for 25% is shown from its start). Keyboard: one tab stop, then arrows (`→` first child,
+  `←` parent, `↑ ↓` same column), `Enter`/`Space` collapse, `Home` trace card, `f` next failure, `Escape` close.
+- Spans whose parent is missing, or that form a cycle (only older databases can hold them), appear under an
+  `Unattached` card.
 
 #### Ingest status codes
 

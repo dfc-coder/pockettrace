@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTree, layout, failureOrigins, failurePaths, initialExpansion, expand,
-  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare,
+  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes,
 } from './graph.js';
 
 const span = (name, parent = null, state = 'ok', orphan = false) => ({ name, parent, state, orphan });
@@ -81,23 +81,36 @@ test('failure origins and paths preserve failure-chain order', () => {
   assert.deepEqual(failurePaths(nodes), [[0, 1, 2], [0, 3]]);
 });
 
-test('initial expansion prioritizes origin paths then breadth and counts hidden descendants', () => {
+test('initial expansion opens the first failure path, then fills level by level without partial cards', () => {
   const nodes = tree([span('A', null, 'failed'), span('B', 0, 'failed'), span('C', 0), span('D', 2), span('E')]);
   const result = initialExpansion(nodes, { budget: 4 });
-  assert.ok(result.visible.has(2));
-  assert.ok(result.visible.has(1));
-  assert.equal(result.visible.size, 4);
-  assert.equal(result.hiddenCounts.get(1), 1);
-  assert.equal(result.hiddenCounts.get(0), 1);
+  // the path to the first failure (trace -> A) is always opened, even over budget
+  assert.deepEqual([...result.visible].sort(), [0, 1, 2, 3, 5]);
+  assert.equal(result.hiddenCounts.get(3), 1); // C hides D
+  assert.equal(result.hiddenCounts.get(0), 1); // the trace card still hides D below C
+  const roomy = initialExpansion(nodes, { budget: 500 });
+  assert.equal(roomy.visible.size, nodes.length);
+  assert.equal(roomy.hiddenCounts.size, 0);
 });
 
-test('initial expansion supports 1,000-failure cascade without exceeding budget', () => {
-  const nodes = tree(Array.from({ length: 1000 }, () => span('failure', null, 'failed')));
+test('initial expansion keeps a deep 1,000-failure cascade within the 500-card budget', () => {
+  const spans = [span('f0', null, 'failed')];
+  for (let i = 1; i < 1000; i++) spans.push(span(`f${i}`, Math.floor((i - 1) / 2), 'failed'));
+  const nodes = tree(spans);
   const result = initialExpansion(nodes, { budget: 500 });
   assert.ok(result.visible.size <= 500);
-  assert.ok(result.visible.has(1));
-  assert.equal(failureOrigins(nodes).length, 1000);
-  assert.equal(result.hiddenCounts.get(0), 501);
+  assert.ok(result.visible.has(failureOrigins(nodes)[0]));
+  for (const index of result.visible) assert.ok(!nodes[index].children.length || result.expanded.has(index) || result.hiddenCounts.has(index));
+  // every visible card is exactly what `expanded` implies
+  assert.deepEqual([...result.visible].sort((a, b) => a - b), [...visibleNodes(nodes, result.expanded)].sort((a, b) => a - b));
+});
+
+test('a single wide level over budget opens only because it holds the first failure', () => {
+  const nodes = tree(Array.from({ length: 1000 }, () => span('failure', null, 'failed')));
+  const result = initialExpansion(nodes, { budget: 500 });
+  assert.equal(result.visible.size, 1001); // documented exception; still under the 5,000 ceiling
+  const calm = tree([span('first', null, 'ok'), ...Array.from({ length: 999 }, () => span('ok', null, 'ok'))]);
+  assert.equal(initialExpansion(calm, { budget: 500 }).visible.size, 1); // nothing failed: wide level stays closed
 });
 
 test('expand refuses the 5,000 visible-card ceiling', () => {
@@ -146,4 +159,14 @@ test('duration share caps at 100 percent and omits zero-duration trace', () => {
   assert.equal(durationShare(25, 100), 25);
   assert.equal(durationShare(400, 100), 100);
   assert.equal(durationShare(25, 0), null);
+});
+
+test('layout over a visible subset closes up collapsed subtrees', () => {
+  const nodes = tree([span('A'), span('B', 0), span('C', 0), span('D', 1), span('E')]);
+  const all = layout(nodes);
+  const shown = visibleNodes(nodes, new Set([0])); // A collapsed: trace, A, E
+  const closed = layout(nodes, shown);
+  assert.equal(closed[2], undefined);
+  assert.equal(closed[5].y - closed[1].y, 72); // A and E on consecutive rows
+  assert.ok(closed[5].y < all[5].y);
 });

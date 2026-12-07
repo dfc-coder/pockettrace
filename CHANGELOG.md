@@ -4,7 +4,10 @@
 
 ### Added
 
-- Add an experimental trace graph page at `/traces/<id>/graph` with same-origin static assets.
+- Add a graph view of a trace at `/traces/<id>/graph`, reached from a new `List | Graph` switch: cards and
+  connectors on a pan-and-zoom canvas, collapsible branches, a detail panel, failure marking with `Next failure`,
+  a duration bar per card and full keyboard support. The list view stays the default and the no-JavaScript
+  fallback. No new dependency, API, or CSP change.
 
 ### Security
 
