@@ -280,8 +280,20 @@ fn route(
             "application/javascript; charset=utf-8",
             ui::APP_JS.into(),
         )),
+        ("GET", "/assets/graph.js") => Ok((
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            ui::GRAPH_JS.into(),
+        )),
+        ("GET", "/assets/graph.css") => {
+            Ok(("200 OK", "text/css; charset=utf-8", ui::GRAPH_CSS.into()))
+        }
         _ if request.method == "GET" && path.starts_with("/traces/") => {
-            let Some(trace_id) = url_decode(&path[8..], false) else {
+            let raw_id = &path[8..];
+            let (raw_id, graph) = raw_id
+                .strip_suffix("/graph")
+                .map_or((raw_id, false), |id| (id, true));
+            let Some(trace_id) = url_decode(raw_id, false) else {
                 return Ok((
                     "404 Not Found",
                     "text/plain; charset=utf-8",
@@ -293,7 +305,11 @@ fn route(
                 Some(trace) => Ok((
                     "200 OK",
                     "text/html; charset=utf-8",
-                    ui::render_trace_page(&trace)?,
+                    if graph {
+                        ui::render_graph_page(&trace)?
+                    } else {
+                        ui::render_trace_page(&trace)?
+                    },
                 )),
                 None => Ok((
                     "404 Not Found",

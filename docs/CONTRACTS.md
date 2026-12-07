@@ -1,5 +1,9 @@
 # PocketTrace contracts
 
+## Trace graph HTTP reference
+
+`GET /traces/<id>/graph` returns the graph page for a stored trace. It loads same-origin `/assets/graph.js` and `/assets/graph.css`; it introduces no JSON API. The page is a snapshot at load. See [HTTP reference](REFERENCE.md#trace-graph).
+
 ## Snapshot schema v1
 
 PocketTrace ingests one JSON document with this shape:

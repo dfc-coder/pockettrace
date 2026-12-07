@@ -134,3 +134,9 @@ after the fixes where relevant):
   publishing steps.
 - Report reproducibility depends on the synthetic payloads used; real traces may
   contain secret shapes the redaction does not recognize.
+
+## Trace graph page
+
+The graph page displays stored trace data, which local producers control. Its trust boundary is the existing trace store and browser session. The page embeds JSON with script-breaking characters escaped and builds DOM text through `textContent`; it adds no write route, dependency, or CSP exception. The graph route retains the existing Host, Origin, Fetch Metadata, `no-store`, CSP, CORP, and `nosniff` protections.
+
+Coverage added: graph data serialization uses `single_line` for display fields, JSON separator and markup characters are escaped, and graph logic has Node tests. Browser extensions and other browsers were not verified. This review makes no compliance claim.

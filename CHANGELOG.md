@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add an experimental trace graph page at `/traces/<id>/graph` with same-origin static assets.
+
 ### Security
 
 - Update `serde_json` to 1.0.157 in both lockfiles (minimum raised in the root `Cargo.toml`)

@@ -16,6 +16,8 @@ use crate::{
 };
 
 pub(crate) use assets::{APP_CSS, APP_JS};
+pub(crate) const GRAPH_JS: &str = include_str!("assets/graph.js");
+pub(crate) const GRAPH_CSS: &str = include_str!("assets/graph.css");
 
 use escape::{display_app, html_escape, status_class, url_encode, url_encode_path_segment};
 
@@ -138,6 +140,45 @@ fn status(value: &str) -> String {
     )
 }
 
+pub(crate) fn render_graph_page(stored: &StoredTrace) -> Result<String> {
+    let parents: std::collections::HashMap<&str, usize> = stored
+        .spans
+        .iter()
+        .enumerate()
+        .map(|(i, span)| (span.id.as_str(), i))
+        .collect();
+    let spans: Vec<serde_json::Value> = stored.spans.iter().map(|span| {
+        serde_json::json!({
+            "id": crate::render::single_line(&span.id),
+            "name": crate::render::single_line(&span.name),
+            "status": crate::render::single_line(&span.status),
+            "state": status_class(&span.status).trim_start_matches("status-"),
+            "duration": span.duration_ms,
+            "parent": span.parent_span_id.as_deref().and_then(|id| parents.get(id).copied()),
+            "orphan": span.parent_span_id.as_deref().is_some_and(|id| !parents.contains_key(id)),
+            "payload": {"error": span.payload.error, "input": span.payload.input, "output": span.payload.output, "attributes": span.payload.attributes},
+        })
+    }).collect();
+    let data = serde_json::json!({
+        "trace": {"id": crate::render::single_line(&stored.trace.id), "name": crate::render::single_line(&stored.trace.name), "app": crate::render::single_line(&stored.trace.app), "status": crate::render::single_line(&stored.trace.status), "duration": stored.trace.duration_ms, "payload": {"error": stored.trace.payload.error, "input": stored.trace.payload.input, "output": stored.trace.payload.output, "attributes": stored.trace.payload.attributes}},
+        "spans": spans
+    });
+    let json = serde_json::to_string(&data)?
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let page = format!(
+        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\"><nav><a href=\"/traces/{}\">List</a> | <a aria-current=\"page\" href=\"/traces/{}/graph\">Graph</a></nav><noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph\" aria-label=\"Trace graph\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
+        page_start(&format!("{} — Graph", stored.trace.name)),
+        url_encode_path_segment(&stored.trace.id),
+        url_encode_path_segment(&stored.trace.id),
+        url_encode_path_segment(&stored.trace.id)
+    );
+    Ok(page)
+}
+
 pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     let trace = &stored.trace;
     let count = stored.spans.len();
@@ -150,6 +191,8 @@ pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
         trace.duration_ms,
         html_escape(display_app(&trace.app))
     );
+    let trace_url = url_encode_path_segment(&trace.id);
+    html.push_str(&format!("<nav class=\"view-switch\"><a aria-current=\"page\" href=\"/traces/{trace_url}\">List</a> | <a href=\"/traces/{trace_url}/graph\">Graph</a></nav>"));
 
     if count == 0 {
         html.push_str("<p class=\"quiet\">No spans captured for this trace.</p>");
