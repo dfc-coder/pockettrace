@@ -1,3 +1,4 @@
+// Data block schema: {trace:{id,app,name,status,state,duration_ms,error,input,output,attributes},spans:[{name,status,state,parent,orphan,duration_ms,input,output,attributes,error,id}]}
 export function layout(spans) {
   const children = Array.from({length: spans.length + 1}, () => []);
   spans.forEach((span, i) => children[span.parent == null ? 0 : span.parent + 1].push(i + 1));

@@ -6,7 +6,7 @@ use crate::{
     testing::temp_db,
 };
 
-use super::{render_index_page, render_trace_list, render_trace_page};
+use super::{render_graph_page, render_index_page, render_trace_list, render_trace_page};
 
 const MULTI_RUN_JSON: &str = include_str!("../../../examples/multi_run.json");
 const TRACES_JSON: &str = include_str!("../../../examples/traces.json");
@@ -34,6 +34,135 @@ fn trace_for_render(snapshot: &Snapshot, trace_id: &str) -> StoredTrace {
             .cloned()
             .collect(),
     }
+}
+
+#[test]
+fn graph_data_block_escapes_hostile_content_and_preserves_graph_data() -> Result<()> {
+    let trace = Trace {
+        id: "t".into(),
+        app: "app".into(),
+        name: "run".into(),
+        duration_ms: 5,
+        status: "ok".into(),
+        payload: Payload::default(),
+    };
+    let make_span = |id: &str, parent: Option<&str>, name: &str, status: &str, payload: Payload| {
+        crate::domain::Span {
+            id: id.into(),
+            trace_id: "t".into(),
+            parent_span_id: parent.map(str::to_owned),
+            name: name.into(),
+            duration_ms: 1,
+            status: status.into(),
+            payload,
+        }
+    };
+    let stored = StoredTrace {
+        trace,
+        spans: vec![
+            make_span(
+                "a",
+                None,
+                "</script><img src=x onerror=alert(1)>",
+                "success",
+                Payload::default(),
+            ),
+            make_span(
+                "b",
+                Some("a"),
+                "bi\u{202e}\u{1b}",
+                "error",
+                Payload {
+                    input: Some(serde_json::json!("\u{2028}\u{2029}<>&")),
+                    ..Payload::default()
+                },
+            ),
+            make_span(
+                "c",
+                Some("missing"),
+                "orphan",
+                "pending",
+                Payload::default(),
+            ),
+            make_span("d", Some("c"), "child", "weird", Payload::default()),
+            make_span("e", Some("f"), "cycle-e", "ok", Payload::default()),
+            make_span("f", Some("e"), "cycle-f", "ok", Payload::default()),
+        ],
+    };
+    let page = render_graph_page(&stored)?;
+    let block = page
+        .split_once("id=\"graph-data\" type=\"application/json\">")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert!(!page.contains("</script><img"));
+    assert!(!page.contains("<img src=x"));
+    let parsed: serde_json::Value = serde_json::from_str(block)?;
+    assert_eq!(
+        parsed["spans"][0]["name"],
+        "</script><img src=x onerror=alert(1)>"
+    );
+    assert!(
+        block.contains("\\u2028")
+            && block.contains("\\u2029")
+            && block.contains("\\u003c")
+            && block.contains("\\u003e")
+            && block.contains("\\u0026")
+    );
+    assert_eq!(parsed["spans"][1]["name"], "bi\\u{202e}\\u{1b}");
+    assert_eq!(parsed["spans"][1]["input"], "\u{2028}\u{2029}<>&");
+    assert_eq!(
+        parsed["spans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|span| span["state"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["ok", "failed", "running", "unknown", "ok", "ok"]
+    );
+    assert_eq!(parsed["spans"][0]["parent"], serde_json::Value::Null);
+    assert_eq!(parsed["spans"][1]["parent"], 0);
+    assert_eq!(parsed["spans"][2]["parent"], serde_json::Value::Null);
+    assert_eq!(parsed["spans"][2]["orphan"], true);
+    assert_eq!(parsed["spans"][3]["parent"], 2);
+    assert_eq!(parsed["spans"][4]["parent"], 5);
+    assert_eq!(parsed["spans"][5]["parent"], 4);
+    assert_eq!(parsed["spans"][0]["id"], "a");
+    assert_eq!(parsed["spans"][0]["duration_ms"], 1);
+    assert_eq!(parsed["trace"]["duration_ms"], 5);
+    assert!(parsed["spans"][0].get("input").is_some());
+    assert!(parsed["spans"][0].get("payload").is_none());
+    Ok(())
+}
+
+#[test]
+fn graph_empty_data_and_five_span_block_are_bounded() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let mut stored = trace_for_render(&snapshot, "trace_1");
+    stored.spans.truncate(5);
+    let page = render_graph_page(&stored)?;
+    let block = page
+        .split_once("id=\"graph-data\" type=\"application/json\">")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert!(block.len() < 3 * 1024, "{} bytes", block.len());
+    stored.spans.clear();
+    let page = render_graph_page(&stored)?;
+    let block = page
+        .split_once("id=\"graph-data\" type=\"application/json\">")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let parsed: serde_json::Value = serde_json::from_str(block)?;
+    assert_eq!(parsed["spans"], serde_json::json!([]));
+    Ok(())
 }
 
 #[test]

@@ -19,6 +19,103 @@ use crate::{
     },
 };
 
+fn list_header(response: String, name: &str) -> String {
+    response
+        .lines()
+        .find(|line| line.starts_with(name))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn trace_graph_http_route_shell_and_assets() -> Result<()> {
+    let (addr, _) = start_test_server();
+    let snapshot = r#"{"schema_version":1,"traces":[{"id":"x","name":"Graph X","app":"app","duration_ms":1,"status":"ok"},{"id":"graph","name":"Graph ID","duration_ms":1,"status":"ok"},{"id":"a/graph","name":"Slash Graph","duration_ms":1,"status":"ok"}],"spans":[]}"#;
+    assert!(post_snapshot(addr, snapshot).starts_with("HTTP/1.1 200 OK"));
+
+    let graph = get(addr, "/traces/x/graph");
+    assert!(graph.starts_with("HTTP/1.1 200 OK"));
+    assert!(graph.contains("Graph X"));
+    assert!(graph.contains("Cache-Control: no-store"));
+    let list_csp = list_header(get(addr, "/traces/x"), "Content-Security-Policy:");
+    let graph_csp = list_header(graph.clone(), "Content-Security-Policy:");
+    assert_eq!(graph_csp, list_csp);
+    assert!(!graph_csp.contains("unsafe-inline"));
+    assert!(graph.contains("<link rel=\"stylesheet\" href=\"/assets/graph.css\">"));
+    assert!(graph.contains("<script type=\"module\" src=\"/assets/graph.js\"></script>"));
+    assert!(graph.contains("id=\"graph-root\""));
+    assert!(graph.contains("<noscript>"));
+    assert!(graph.contains("graph needs JavaScript"));
+    assert!(graph.contains("View the trace list"));
+    assert!(graph.contains("aria-current=\"page\" href=\"/traces/x/graph\">Graph"));
+    let list = get(addr, "/traces/x");
+    assert!(list.contains("aria-current=\"page\" href=\"/traces/x\">List"));
+    assert!(list.contains("href=\"/traces/x/graph\">Graph"));
+
+    for (path, expected, should_graph) in [
+        ("/traces/graph", "Graph ID", false),
+        ("/traces/graph/graph", "Graph ID", true),
+        ("/traces/a%2Fgraph", "Slash Graph", false),
+        ("/traces/a%2fgraph", "Slash Graph", false),
+        ("/traces/a%2Fgraph/graph", "Slash Graph", true),
+        ("/traces/x/graph?page=2", "Graph X", true),
+    ] {
+        let response = get(addr, path);
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "{path}: {response}"
+        );
+        assert!(response.contains(expected), "{path}");
+        assert_eq!(
+            response.contains("id=\"graph-root\""),
+            should_graph,
+            "{path}"
+        );
+    }
+    let list_404 = get(addr, "/traces/not-found");
+    for path in ["/traces/missing/graph", "/traces//graph"] {
+        let response = get(addr, path);
+        assert!(response.starts_with("HTTP/1.1 404 Not Found"), "{path}");
+        assert_eq!(
+            response.split("\r\n\r\n").nth(1),
+            list_404.split("\r\n\r\n").nth(1)
+        );
+    }
+    let js = get(addr, "/assets/graph.js");
+    assert!(js.starts_with("HTTP/1.1 200 OK"));
+    assert!(js.contains("Content-Type: application/javascript; charset=utf-8"));
+    let css = get(addr, "/assets/graph.css");
+    assert!(css.starts_with("HTTP/1.1 200 OK"));
+    assert!(css.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(get(addr, "/assets/not-graph.js").starts_with("HTTP/1.1 405 Method Not Allowed"));
+    assert!(
+        http_request(
+            addr,
+            "GET /traces/x/graph HTTP/1.1\r\nHost: evil.test\r\n\r\n"
+        )
+        .starts_with("HTTP/1.1 403 Forbidden")
+    );
+    assert!(
+        http_request(
+            addr,
+            &format!(
+                "GET /traces/x/graph HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://evil.test\r\n\r\n"
+            )
+        )
+        .starts_with("HTTP/1.1 403 Forbidden")
+    );
+    assert!(
+        http_request(
+            addr,
+            &format!(
+                "GET /traces/x/graph HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: cross-site\r\n\r\n"
+            )
+        )
+        .starts_with("HTTP/1.1 403 Forbidden")
+    );
+    Ok(())
+}
+
 #[test]
 fn http_body_imports_snapshot() -> Result<()> {
     let (addr, db_path) = start_test_server();
