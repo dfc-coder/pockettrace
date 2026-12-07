@@ -115,6 +115,18 @@ export function failurePaths(nodes) {
   });
 }
 
+// Depth of every card below the trace card (0), by a pre-order walk, so a child
+// stored before its parent and the Unattached subtree get the right level.
+export function depthsOf(nodes) {
+  const depths = new Array(nodes.length).fill(0);
+  const stack = [0];
+  while (stack.length) {
+    const index = stack.pop();
+    for (const child of nodes[index].children) { depths[child] = depths[index] + 1; stack.push(child); }
+  }
+  return depths;
+}
+
 function descendantCounts(nodes) {
   const counts = Array(nodes.length).fill(0);
   const stack = [{ index: 0, exit: false }];
@@ -300,6 +312,7 @@ function mountGraph(data, root) {
   let tx = 0;
   let ty = 0;
   let noticeTimer = 0;
+  let restoringFocus = false; // focus moved back to a card without selecting it
 
   // --- structure ---------------------------------------------------------
   const canvas = h('section', 'graph-canvas');
@@ -338,27 +351,18 @@ function mountGraph(data, root) {
   // --- helpers -------------------------------------------------------------
   const cards = new Map();
   const share = nodes.map(node => (node.kind === 'trace' || node.synthetic ? null : durationShare(node.duration_ms ?? 0, data.trace.duration_ms)));
-  const depths = new Array(nodes.length).fill(0);
-  for (let i = 1; i < nodes.length; i++) depths[i] = depths[nodes[i].parent] + 1;
+  const depths = depthsOf(nodes);
+  const totals = descendantCounts(nodes);
+  const position = new Array(nodes.length).fill(0); // 0-based place among siblings
+  for (const node of nodes) node.children.forEach((child, place) => { position[child] = place; });
 
   const statusText = node => node.synthetic ? `${node.children.length} unplaced` : `${node.status ?? 'unknown'} · ${node.duration_ms ?? 0} ms`;
-  const hiddenBelow = index => {
-    let total = 0;
-    const stack = [...nodes[index].children];
-    while (stack.length) {
-      const child = stack.pop();
-      if (!visible.has(child)) total++;
-      stack.push(...nodes[child].children);
-    }
-    return total;
-  };
-
   function announce(message, listLink = false) {
     clearTimeout(noticeTimer);
     notice.replaceChildren(message);
     if (listLink) {
       const link = h('a', '', 'Open the list view');
-      link.href = `/traces/${encodeURIComponent(data.trace.id)}`;
+      link.href = document.querySelector('.view-switch a')?.href ?? '/';
       notice.append(' ', link);
     }
     notice.classList.add('show');
@@ -379,7 +383,7 @@ function mountGraph(data, root) {
 
   function centerOn(index, animated) {
     const p = positions[index];
-    if (!p) return;
+    if (!p || !canvas.clientWidth) return;
     const a = area();
     tx = a.width / 2 - (p.x + CARD_W / 2) * scale;
     ty = a.height / 2 - (p.y + CARD_H / 2) * scale;
@@ -388,7 +392,7 @@ function mountGraph(data, root) {
 
   // Pan the least amount that brings a card fully inside the free canvas area.
   function keepVisible(index, animated = false) {
-    if (index == null || !positions[index]) return;
+    if (index == null || !positions[index] || !canvas.clientWidth) return;
     const a = area();
     const box = screenBox(index);
     const pad = Math.min(EDGE_PAD, Math.max(0, (a.width - box.width) / 2));
@@ -413,7 +417,18 @@ function mountGraph(data, root) {
     applyTransform(true);
   }
 
-  function zoomTo(next, point = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }) {
+  // Buttons and keys zoom around the selected card when it is on screen, so the panel never describes a card that left the view.
+  function zoomAnchor() {
+    const a = area();
+    if (selected != null && positions[selected]) {
+      const b = screenBox(selected);
+      const x = b.left + b.width / 2, y = b.top + b.height / 2;
+      if (x >= 0 && x <= a.width && y >= 0 && y <= a.height) return { x, y };
+    }
+    return { x: a.width / 2, y: a.height / 2 };
+  }
+
+  function zoomTo(next, point = zoomAnchor()) {
     const moved = zoomAroundPoint({ scale, x: tx, y: ty }, point, next);
     scale = moved.scale; tx = moved.x; ty = moved.y;
     applyTransform();
@@ -422,7 +437,7 @@ function mountGraph(data, root) {
   // --- cards -----------------------------------------------------------------
   function createCard(index) {
     const node = nodes[index];
-    const card = h('div', `graph-card state-${node.state ?? 'unknown'}${node.synthetic ? ' unattached' : ''}${node.children.length ? ' has-children' : ''}`);
+    const card = h('div', `graph-card state-${node.state ?? 'unknown'}${node.synthetic ? ' unattached' : ''}${node.children.length ? ' has-children' : ''}${share[index] != null ? ' has-bar' : ''}`);
     card.setAttribute('role', 'treeitem');
     card.dataset.index = String(index);
     const marker = h('span', 'graph-marker', GLYPHS[node.state] ?? GLYPHS.unknown);
@@ -440,11 +455,12 @@ function mountGraph(data, root) {
     if (share[index] != null) {
       const bar = h('span', 'graph-duration');
       bar.setAttribute('aria-hidden', 'true');
-      bar.style.width = `${share[index]}%`;
+      bar.style.width = `calc((100% - 24px) * ${share[index] / 100})`;
+      bar.title = `${Math.round(share[index])}% of the trace`;
       card.append(bar);
     }
     card.addEventListener('click', () => { focusCard(index); });
-    card.addEventListener('focus', () => select(index));
+    card.addEventListener('focus', () => { if (!restoringFocus) select(index); });
     cards.set(index, card);
     return card;
   }
@@ -465,6 +481,8 @@ function mountGraph(data, root) {
       if (!expanded.has(index)) continue;
       for (let i = nodes[index].children.length - 1; i >= 0; i--) stack.push(nodes[index].children[i]);
     }
+    const shownBelow = new Array(nodes.length).fill(0); // visible descendants, children before parents
+    for (let k = order.length - 1; k > 0; k--) shownBelow[nodes[order[k]].parent] += shownBelow[order[k]] + 1;
     let cursor = svg.nextSibling;
     for (const index of order) {
       const card = cards.get(index) ?? createCard(index);
@@ -473,15 +491,16 @@ function mountGraph(data, root) {
       const node = nodes[index];
       const p = positions[index];
       card.style.transform = `translate(${p.x}px, ${p.y}px)`;
-      const siblings = node.parent == null ? [index] : nodes[node.parent].children;
       card.setAttribute('aria-level', String(depths[index] + 1));
-      card.setAttribute('aria-posinset', String(siblings.indexOf(index) + 1));
-      card.setAttribute('aria-setsize', String(siblings.length));
+      card.setAttribute('aria-posinset', String(position[index] + 1));
+      card.setAttribute('aria-setsize', String(node.parent == null ? 1 : nodes[node.parent].children.length));
       card.setAttribute('aria-label', node.synthetic ? `${node.name}, ${statusText(node)}` : `${node.name}, ${node.status ?? 'unknown'}, ${node.duration_ms ?? 0} ms`);
       if (node.children.length) {
         card.setAttribute('aria-expanded', String(expanded.has(index)));
-        const hidden = hiddenBelow(index);
-        card.querySelector('.graph-badge').textContent = hidden ? `+${hidden}` : String(node.children.length);
+        const hidden = totals[index] - shownBelow[index];
+        const badge = card.querySelector('.graph-badge');
+        badge.textContent = hidden ? `+${hidden}` : String(node.children.length);
+        badge.title = hidden ? `${hidden} hidden below` : `${node.children.length} ${node.children.length === 1 ? 'child' : 'children'}`;
       }
     }
     if (!visible.has(tabStop)) tabStop = 0;
@@ -670,6 +689,16 @@ function mountGraph(data, root) {
   };
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
+
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    const back = cards.get(tabStop);
+    selected = null; renderSelection(); renderPanel();
+    restoringFocus = true;
+    back?.focus({ preventScroll: true });
+    restoringFocus = false;
+  });
 
   new ResizeObserver(() => keepVisible(selected)).observe(canvas);
 

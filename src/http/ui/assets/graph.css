@@ -24,6 +24,7 @@ body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; o
   position: absolute; left: 0; top: 0; width: 220px; height: 56px;
   display: flex; align-items: center; gap: 10px; padding: 0 12px;
   background: #232a2c; border: 1px solid #667275; border-radius: 10px; color: #e8ece6; cursor: pointer;
+  contain: layout style; /* each card is laid out on its own: first paint of 500 cards */
 }
 .graph-card.state-failed { border-color: #ef6b62; background: #2b2425; }
 .graph-card:focus { outline: none; }
@@ -46,10 +47,9 @@ body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; o
 .graph-toggle { position: absolute; right: 0; top: 0; bottom: 0; width: 44px; display: grid; place-items: center; border-radius: 0 10px 10px 0; }
 .graph-toggle:hover .graph-badge { background: #3a4446; }
 .graph-badge { min-width: 22px; padding: 2px 6px; border: 1px solid #667275; border-radius: 11px; color: #e8ece6; font-size: 11px; text-align: center; }
-.graph-card:has(.graph-duration)::before { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: #323c3e; }
+.graph-card.has-bar::before { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: #323c3e; }
 .graph-duration { position: absolute; left: 12px; bottom: 0; height: 3px; max-width: calc(100% - 24px); border-radius: 3px 3px 0 0; background: #8d9a96; }
-.state-failed .graph-card:has(.graph-duration)::before { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: #323c3e; }
-.graph-duration { background: #ef6b62; }
+.graph-card.state-failed .graph-duration { background: #ef6b62; }
 
 /* Overlay controls */
 .graph-overlay { position: absolute; inset: 0; pointer-events: none; }
@@ -69,7 +69,7 @@ body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; o
   min-width: 40px; min-height: 40px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px;
   background: transparent; color: #e8ece6; font: 13px system-ui, sans-serif; cursor: pointer;
 }
-.graph-failures button { border-color: #667275; }
+.graph-failures button { background: #2d3638; }
 .graph-failures button:hover:not(:disabled), .graph-zoom button:hover { background: #333d40; }
 .graph-failures button:focus-visible, .graph-zoom button:focus-visible { outline: 2px solid #e8ece6; outline-offset: 1px; }
 .graph-failures button:disabled { opacity: .5; cursor: not-allowed; }
@@ -101,9 +101,9 @@ body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; o
   #graph-root { flex-direction: column; }
   .graph-detail { width: auto; max-height: min(50vh, 422px); border-left: 0; border-top: 1px solid #667275; padding: 14px 16px; }
   .graph-detail pre { max-height: 22vh; }
-  .graph-title { max-width: calc(100% - 170px); }
-  .graph-failure-pill { display: none; }
-  .graph-failures { padding-left: 4px; }
+  .graph-failures { top: 72px; right: auto; left: 16px; }
+  .graph-title { max-width: calc(100% - 32px); }
+  .graph-notice { top: 128px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .graph-layer.animated { transition: none; }

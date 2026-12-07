@@ -48,7 +48,8 @@ code, pre, .duration, .trace-label strong, .trace-title, .span-line strong { fon
 .view-switch a { min-height: 2.5rem; padding: 0.4rem 1.1rem; display: inline-flex; align-items: center; font-size: 0.9rem; font-weight: 650; text-decoration: none; background: var(--sheet); }
 .view-switch a + a { border-left: 1px solid #797c70; }
 .view-switch a[aria-current='page'] { background: var(--ink); color: var(--sheet); }
-.graph-page > .view-switch { display: flex; margin: 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: var(--sheet); padding: 0.5rem 1.25rem; gap: 0; overflow: visible; }
+.graph-page > .view-switch { display: flex; margin: 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: var(--sheet); padding: 0.35rem 1.25rem; gap: 0; overflow: visible; }
+.graph-page > .view-switch a { min-height: 2.25rem; }
 .graph-page > .view-switch a { border: 1px solid #797c70; }
 .graph-page > .view-switch a:first-child { border-radius: 3px 0 0 3px; }
 .graph-page > .view-switch a:last-child { border-radius: 0 3px 3px 0; border-left: 0; }

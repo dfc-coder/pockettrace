@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTree, layout, failureOrigins, failurePaths, initialExpansion, expand,
-  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes,
+  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes, depthsOf,
 } from './graph.js';
 
 const span = (name, parent = null, state = 'ok', orphan = false) => ({ name, parent, state, orphan });
@@ -169,4 +169,17 @@ test('layout over a visible subset closes up collapsed subtrees', () => {
   assert.equal(closed[2], undefined);
   assert.equal(closed[5].y - closed[1].y, 72); // A and E on consecutive rows
   assert.ok(closed[5].y < all[5].y);
+});
+
+test('depthsOf gives every card its level, including children stored before parents and the Unattached subtree', () => {
+  const stored = tree([span('child', 1), span('parent'), span('gc', 0)]); // child stored before its parent
+  const levels = depthsOf(stored);
+  assert.deepEqual([levels[0], levels[2], levels[1], levels[3]], [0, 1, 2, 3]); // trace, parent, child, gc
+  const loose = tree([span('ok'), span('orphan', null, 'ok', true), span('orphanChild', 1), span('cycP', 4), span('cycQ', 3)]);
+  const unattached = loose.findIndex(n => n.kind === 'unattached');
+  const l = depthsOf(loose);
+  assert.equal(l[unattached], 1);
+  assert.equal(l[2], 2); // orphan
+  assert.equal(l[3], 3); // its child
+  assert.equal(l[4], 2); // head of the cycle
 });
