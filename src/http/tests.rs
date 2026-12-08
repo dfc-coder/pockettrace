@@ -42,6 +42,12 @@ fn trace_graph_http_route_shell_and_assets() -> Result<()> {
     assert_eq!(graph_csp, list_csp);
     assert!(!graph_csp.contains("unsafe-inline"));
     assert!(graph.contains("<link rel=\"stylesheet\" href=\"/assets/graph.css\">"));
+    assert_eq!(graph.matches("/assets/theme.js").count(), 1);
+    let theme_js = get(addr, "/assets/theme.js");
+    assert!(theme_js.starts_with("HTTP/1.1 200 OK"));
+    assert!(theme_js.contains("Content-Type: application/javascript; charset=utf-8"));
+    assert!(theme_js.contains("prefers-color-scheme"));
+    assert!(theme_js.contains("localStorage"));
     assert!(graph.contains("<script type=\"module\" src=\"/assets/graph.js\"></script>"));
     assert!(graph.contains("id=\"graph-root\""));
     assert!(graph.contains("<noscript>"));
@@ -609,14 +615,15 @@ fn index_page_has_local_reactive_asset_and_partial() {
     assert!(index.contains("<script src=\"/assets/app.js\" defer></script>"));
     let css = get(addr, "/assets/app.css");
     assert!(css.contains("Content-Type: text/css; charset=utf-8"));
-    assert!(css.contains(".trace-row.status-failed"));
+    assert!(css.contains(".trace-row-item.status-failed"));
     let app = get(addr, "/assets/app.js");
     assert!(app.contains("new EventSource('/api/events')"));
     assert!(app.contains("visibilitychange"));
     assert!(!app.contains("/api/shutdown"));
     let partial = get(addr, "/partials/traces");
     assert!(partial.contains("/traces/trace_1"));
-    assert!(partial.contains("trace-row status-ok"));
+    assert!(partial.contains("trace-row-item status-ok"));
+    assert!(partial.contains("/traces/trace_1/graph"));
     assert!(!partial.contains("<form"));
 }
 
