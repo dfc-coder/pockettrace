@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTree, layout, failureOrigins, failurePaths, initialExpansion, expand,
-  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes, depthsOf,
+  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes, depthsOf, layoutBounds,
 } from './graph.js';
 
 const span = (name, parent = null, state = 'ok', orphan = false) => ({ name, parent, state, orphan });
@@ -65,6 +65,64 @@ test('128-deep chain is iterative, centred and non-overlapping', () => {
   assertNoOverlap(nodes, positions);
 });
 
+test('expanded layout reflows sibling subtrees around a larger selected card without overlap', () => {
+  const nodes = tree([span('A'), span('B'), span('A1', 0), span('A2', 0), span('B1', 1)]);
+  const visible = new Set(nodes.map((_, i) => i));
+  const normal = layout(nodes, visible);
+  const opened = layout(nodes, visible, { index: 1, width: 340, height: 300 });
+  const rects = opened.map((point, index) => ({
+    index, x: point.x, y: point.y,
+    width: index === 1 ? 340 : 220,
+    height: index === 1 ? 300 : 56,
+  }));
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const a = rects[i], b = rects[j];
+    assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,
+      `expanded rectangles ${a.index} and ${b.index} intersect`);
+  }
+  assert.deepEqual(nodes[0].children.map(i => nodes[i].name), ['A', 'B']);
+  assert.deepEqual(nodes[1].children.map(i => nodes[i].name), ['A1', 'A2']);
+  assert.ok(opened[1].y < opened[2].y, 'root rows retain tree order');
+  assert.ok(opened[3].y < opened[4].y, 'sibling rows retain tree order');
+  assert.deepEqual(layout(nodes, visible), normal, 'closed-card layout keeps its existing coordinates');
+});
+
+test('expanded layout uses rendered payload dimensions for tiny and capped 100-KiB content', () => {
+  const nodes = tree([span('A'), span('B'), span('A1', 0), span('B1', 1)]);
+  const visible = new Set(nodes.map((_, i) => i));
+  const positions = layout(nodes, visible, { index: 1, width: 340, height: 56 + 42 });
+  const boxes = nodes.map((_, index) => ({
+    x: positions[index].x, y: positions[index].y,
+    width: index === 1 ? 340 : 220,
+    height: index === 1 ? 56 + 42 : 56,
+  }));
+  assertNoRectIntersections(boxes);
+  const tiny = layoutBounds(positions, visible, { index: 1, width: 340, height: 56 + 42 });
+  assert.equal(tiny.height, Math.max(...boxes.map(box => box.y + box.height)) - tiny.y);
+  assert.equal(tiny.width, Math.max(...boxes.map(box => box.x + box.width)) - tiny.x);
+
+  // A 100-KiB payload is scroll-capped; use rendered region height, not viewport cap.
+  const cappedHeight = 360;
+  const tall = layout(nodes, visible, { index: 1, width: 340, height: 56 + cappedHeight });
+  const tallBoxes = nodes.map((_, index) => ({
+    x: tall[index].x, y: tall[index].y,
+    width: index === 1 ? 340 : 220,
+    height: index === 1 ? 56 + cappedHeight : 56,
+  }));
+  assertNoRectIntersections(tallBoxes);
+  const bounds = layoutBounds(tall, visible, { index: 1, width: 340, height: 56 + cappedHeight });
+  assert.equal(bounds.height, Math.max(...tallBoxes.map(box => box.y + box.height)) - bounds.y);
+  assert.equal(bounds.width, Math.max(...tallBoxes.map(box => box.x + box.width)) - bounds.x);
+});
+
+function assertNoRectIntersections(boxes) {
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const a = boxes[i], b = boxes[j];
+    assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,
+      `rectangles ${i} and ${j} intersect`);
+  }
+}
+
 test('5,000-span layout is linear, below 50 ms, and returns each card once', () => {
   const nodes = tree(Array.from({ length: 5000 }, (_, i) => span(String(i), i ? i - 1 : null)));
   const start = performance.now();
@@ -73,6 +131,11 @@ test('5,000-span layout is linear, below 50 ms, and returns each card once', () 
   assert.equal(positions.length, 5001);
   assert.equal(new Set(positions.map(p => `${p.x}:${p.y}`)).size, positions.length);
   assert.ok(elapsed < 50, `layout took ${elapsed.toFixed(2)} ms`);
+  const expandedStart = performance.now();
+  const expandedPositions = layout(nodes, null, { index: 2500, width: 340, height: 300 });
+  const expandedElapsed = performance.now() - expandedStart;
+  assert.equal(expandedPositions.length, 5001);
+  assert.ok(expandedElapsed < 50, `expanded layout took ${expandedElapsed.toFixed(2)} ms`);
 });
 
 test('failure origins and paths preserve failure-chain order', () => {
@@ -139,7 +202,7 @@ test('keyboard targets cover child, parent, column arrows, home, failure and act
   assert.equal(keyboardTarget('ArrowUp', nodes, 4, expanded, positions).index, 2);
   assert.equal(keyboardTarget('Home', nodes, 3, expanded, positions).index, 0);
   assert.equal(keyboardTarget('f', nodes, 1, expanded, positions).action, 'nextFailure');
-  assert.equal(keyboardTarget('Enter', nodes, 1, expanded, positions).action, 'toggle');
+  assert.equal(keyboardTarget('Enter', nodes, 1, expanded, positions).action, 'toggleDetails');
   assert.equal(keyboardTarget(' ', nodes, 1, expanded, positions).action, 'toggle');
   assert.equal(keyboardTarget('Escape', nodes, 1, expanded, positions).action, 'close');
   assert.equal(keyboardTarget('ArrowRight', nodes, 1, new Set([0]), positions).action, 'expand');

@@ -51,6 +51,14 @@ snap("trace128", "ok", sp)
 # empty
 snap("traceempty", "ok", [])
 
+# Payload viewport and scroll fixture: tiny detail plus maximum valid JSON field.
+large_input = "x" * (100 * 1024 - 2)  # JSON quotes bring serialized value to exactly 100 KiB.
+sp = [span("payload_parent", None, input="tiny"),
+      span("payload_child", None, input=large_input),
+      span("payload_branch", None),
+      span("payload_branch_child", "tracepayload_s2")]
+snap("tracepayload", "ok", sp, title="payload fixture")
+
 # hostile names
 sp = [span("</script><img src=x onerror=alert(1)>"), span("rtl\u202eevil\x1b[31m", "traceevil_s0"),
       span("<b>x</b>", "traceevil_s0", input={"s": "<b>x</b> \u2028 \u2029 & <"})]

@@ -75,10 +75,63 @@ function graphNodes(input) {
 
 // Positions for every card in `visible` (all cards when omitted). Collapsed
 // subtrees take no rows, so the layout closes up around them.
-export function layout(input, visible = null) {
+export function layoutBounds(positions, visible = null, detail = null) {
+  const indices = visible ?? new Set(positions.map((_, index) => index));
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const index of indices) {
+    const point = positions[index];
+    if (!point) continue;
+    left = Math.min(left, point.x);
+    top = Math.min(top, point.y);
+    right = Math.max(right, point.x + CARD_W);
+    bottom = Math.max(bottom, point.y + CARD_H);
+    if (detail?.index === index) {
+      right = Math.max(right, point.x + detail.width);
+      bottom = Math.max(bottom, point.y + detail.height);
+    }
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+export function layout(input, visible = null, detail = null) {
   const nodes = graphNodes(input);
   const positions = Array(nodes.length);
   const shown = index => !visible || visible.has(index);
+  if (detail) {
+    const depths = depthsOf(nodes);
+    const widths = new Map();
+    for (let i = 0; i < nodes.length; i++) if (shown(i)) widths.set(depths[i], Math.max(widths.get(depths[i]) ?? CARD_W, i === detail.index ? detail.width : CARD_W));
+    const columns = new Map([[0, 0]]);
+    for (let depth = 1; widths.has(depth); depth++) columns.set(depth, columns.get(depth - 1) + widths.get(depth - 1) + 60);
+    const sizes = Array(nodes.length);
+    const stack = [{ index: 0, exit: false }];
+    while (stack.length) {
+      const item = stack.pop();
+      if (!item.exit) {
+        stack.push({ ...item, exit: true });
+        for (let i = nodes[item.index].children.length - 1; i >= 0; i--) if (shown(nodes[item.index].children[i])) stack.push({ index: nodes[item.index].children[i], exit: false });
+      } else {
+        const children = nodes[item.index].children.filter(shown);
+        const own = item.index === detail.index ? detail.height : CARD_H;
+        const total = children.reduce((sum, child) => sum + sizes[child].height, 0) + Math.max(0, children.length - 1) * 16;
+        sizes[item.index] = { height: Math.max(own, total), own };
+      }
+    }
+    const place = [{ index: 0, top: 0 }];
+    while (place.length) {
+      const { index, top } = place.pop();
+      const children = nodes[index].children.filter(shown);
+      const childHeight = children.reduce((sum, child) => sum + sizes[child].height, 0) + Math.max(0, children.length - 1) * 16;
+      const ownTop = top + (sizes[index].height - sizes[index].own) / 2;
+      positions[index] = { x: columns.get(depths[index]) ?? depths[index] * GRID_X, y: ownTop };
+      let nextTop = top + (sizes[index].height - childHeight) / 2;
+      for (const child of children) {
+        place.push({ index: child, top: nextTop });
+        nextTop += sizes[child].height + 16;
+      }
+    }
+    return positions;
+  }
   let row = 0;
   const stack = [{ index: 0, depth: 0, exit: false }];
   while (stack.length) {
@@ -231,7 +284,8 @@ export function keyboardTarget(key, nodes, current, expanded, positions = layout
   if (key === 'ArrowRight') return children.length ? { index: children[0], action: expanded.has(current) ? 'move' : 'expand' } : { index: null, action: null };
   if (key === 'ArrowLeft') return { index: nodes[current]?.parent ?? null, action: 'move' };
   if (key === 'Home') return { index: 0, action: 'move' };
-  if (key === 'Enter' || key === ' ') return { index: current, action: 'toggle' };
+  if (key === 'Enter') return { index: current, action: 'toggleDetails' };
+  if (key === ' ') return { index: current, action: 'toggle' };
   if (key === 'Escape') return { index: current, action: 'close' };
   if (key.toLowerCase() === 'f') return { index: null, action: 'nextFailure' };
   if (key === 'ArrowUp' || key === 'ArrowDown') {
@@ -273,7 +327,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const GLYPHS = { ok: '✓', failed: '✕', running: '…', unknown: '?' };
 const ZOOM_STEP = 1.2;
 const EDGE_PAD = 24;
-const DOCK_MIN_WIDTH = 900;
 
 function h(tag, className, text) {
   const node = document.createElement(tag);
@@ -337,17 +390,18 @@ function mountGraph(data, root) {
   zoomBar.append(zoomOut, zoomReset, zoomIn, fit);
   const notice = h('div', 'graph-notice');
   notice.setAttribute('role', 'status');
+  const detailsLayer = h('div', 'graph-detail-layer');
   const overlay = h('div', 'graph-overlay');
   overlay.append(failures, zoomBar, notice);
-  canvas.append(layer, overlay);
+  canvas.append(layer, detailsLayer, overlay);
 
-  const panel = h('aside', 'graph-detail');
-  panel.setAttribute('aria-label', 'Details');
-  panel.hidden = true;
-  root.append(canvas, panel);
+  root.append(canvas);
 
   // --- helpers -------------------------------------------------------------
   const cards = new Map();
+  let detailIndex = null;
+  let detailRegion = null;
+  let pointerFocusIndex = null;
   const share = nodes.map(node => (node.kind === 'trace' || node.synthetic ? null : durationShare(node.duration_ms ?? 0, data.trace.duration_ms)));
   const depths = depthsOf(nodes);
   const totals = descendantCounts(nodes);
@@ -369,22 +423,62 @@ function mountGraph(data, root) {
 
   function applyTransform(animated = false) {
     layer.classList.toggle('animated', animated && !reduceMotion);
-    layer.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    detailsLayer.classList.toggle('animated', animated && !reduceMotion);
+    const transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    layer.style.transform = transform;
+    detailsLayer.style.transform = transform;
     zoomReset.textContent = `${Math.round(scale * 100)}%`;
   }
 
   const area = () => ({ width: canvas.clientWidth, height: canvas.clientHeight });
   const screenBox = index => {
     const p = positions[index];
-    return { left: tx + p.x * scale, top: ty + p.y * scale, width: CARD_W * scale, height: CARD_H * scale };
+    const expanded = detailIndex === index && detailRegion;
+    return { left: tx + p.x * scale, top: ty + p.y * scale, width: (expanded ? detailRegion.offsetWidth : CARD_W) * scale, height: (expanded ? CARD_H + detailRegion.offsetHeight : CARD_H) * scale };
   };
+  const freeArea = () => {
+    const canvasRect = canvas.getBoundingClientRect();
+    const failureRect = failures.getBoundingClientRect();
+    const zoomRect = zoomBar.getBoundingClientRect();
+    const top = Math.max(EDGE_PAD, failureRect.bottom - canvasRect.top + EDGE_PAD);
+    const bottom = Math.min(canvas.clientHeight - EDGE_PAD, zoomRect.top - canvasRect.top - EDGE_PAD);
+    return { top, bottom: Math.max(top, bottom) };
+  };
+
+  function fitExpandedTarget(index) {
+    if (detailIndex !== index || !detailRegion) return;
+    const a = area();
+    const free = freeArea();
+    const width = Math.max(1, a.width - 2 * EDGE_PAD);
+    const height = Math.max(1, free.bottom - free.top);
+    const fitScale = Math.max(0.25, Math.min(2, width / detailRegion.offsetWidth, height / (CARD_H + detailRegion.offsetHeight)));
+    scale = Math.min(scale, fitScale);
+  }
+
+  function avoidZoomOverlap(index, padY) {
+    if (detailIndex !== index || !detailRegion) return;
+    const canvasRect = canvas.getBoundingClientRect();
+    const zoomRect = zoomBar.getBoundingClientRect();
+    const zoom = { left: zoomRect.left - canvasRect.left, top: zoomRect.top - canvasRect.top, right: zoomRect.right - canvasRect.left, bottom: zoomRect.bottom - canvasRect.top };
+    const current = screenBox(index);
+    const overlapsZoom = current.left < zoom.right && current.left + current.width > zoom.left && current.top < zoom.bottom && current.top + current.height > zoom.top;
+    if (!overlapsZoom) return;
+    const overlap = current.top + current.height - (zoom.top - EDGE_PAD);
+    ty -= Math.min(overlap, Math.max(0, current.top - padY));
+  }
 
   function centerOn(index, animated) {
     const p = positions[index];
     if (!p || !canvas.clientWidth) return;
+    fitExpandedTarget(index);
     const a = area();
-    tx = a.width / 2 - (p.x + CARD_W / 2) * scale;
-    ty = a.height / 2 - (p.y + CARD_H / 2) * scale;
+    const free = freeArea();
+    const box = screenBox(index);
+    tx = a.width / 2 - (box.left - tx + box.width / 2);
+    const centerY = (free.top + free.bottom) / 2;
+    ty = centerY - (box.top - ty + box.height / 2);
+    const padY = Math.min(EDGE_PAD, Math.max(0, (a.height - box.height) / 2));
+    avoidZoomOverlap(index, padY);
     applyTransform(animated);
   }
 
@@ -399,14 +493,14 @@ function mountGraph(data, root) {
     else if (box.left + box.width > a.width - pad) tx -= box.left + box.width - (a.width - pad);
     if (box.top < padY) ty += padY - box.top;
     else if (box.top + box.height > a.height - padY) ty -= box.top + box.height - (a.height - padY);
+    avoidZoomOverlap(index, padY);
     applyTransform(animated);
   }
 
   function fitAll() {
-    const points = [...visible].map(i => positions[i]);
-    const minX = Math.min(...points.map(p => p.x));
-    const minY = Math.min(...points.map(p => p.y));
-    const bounds = { x: minX, y: minY, width: Math.max(...points.map(p => p.x)) - minX + CARD_W, height: Math.max(...points.map(p => p.y)) - minY + CARD_H };
+    const bounds = layoutBounds(positions, visible, detailIndex == null || !detailRegion ? null : {
+      index: detailIndex, width: detailRegion.offsetWidth, height: CARD_H + detailRegion.offsetHeight,
+    });
     const a = area();
     scale = Math.max(.25, fitZoom(bounds, a, 72));
     // At the 25% floor a deep graph cannot fit: keep the start (trace card) in view.
@@ -415,7 +509,7 @@ function mountGraph(data, root) {
     applyTransform(true);
   }
 
-  // Buttons and keys zoom around the selected card when it is on screen, so the panel never describes a card that left the view.
+  // Zoom around selected card when possible, including its expanded payload footprint.
   function zoomAnchor() {
     const a = area();
     if (selected != null && positions[selected]) {
@@ -447,7 +541,13 @@ function mountGraph(data, root) {
       const toggle = h('span', 'graph-toggle');
       toggle.setAttribute('aria-hidden', 'true');
       toggle.append(h('span', 'graph-badge'));
-      toggle.addEventListener('click', event => { event.stopPropagation(); toggleCard(index); });
+      toggle.addEventListener('click', event => {
+        event.stopPropagation();
+        pointerFocusIndex = null;
+        const collapsingSelectedDescendant = expanded.has(index) && selected != null && selected !== index && isDescendant(selected, index);
+        if (!collapsingSelectedDescendant) select(index);
+        toggleCard(index);
+      });
       card.append(toggle);
     }
     if (share[index] != null) {
@@ -457,8 +557,8 @@ function mountGraph(data, root) {
       bar.title = `${Math.round(share[index])}% of the trace`;
       card.append(bar);
     }
-    card.addEventListener('click', () => { focusCard(index); });
-    card.addEventListener('focus', () => { if (!restoringFocus) select(index); });
+    card.addEventListener('click', () => { pointerFocusIndex = null; activateCard(index); });
+    card.addEventListener('focus', () => { if (!restoringFocus && pointerFocusIndex !== index) select(index); });
     cards.set(index, card);
     return card;
   }
@@ -467,7 +567,10 @@ function mountGraph(data, root) {
   // order as the picture. Re-inserting a card drops focus, so restore it.
   function renderStructure() {
     visible = visibleNodes(nodes, expanded);
-    positions = layout(nodes, visible);
+    if (detailIndex != null && !visible.has(detailIndex)) detailIndex = null;
+    ensureDetails();
+    const detailSize = detailIndex == null ? null : { index: detailIndex, width: detailRegion.offsetWidth, height: CARD_H + detailRegion.offsetHeight };
+    positions = layout(nodes, visible, detailSize);
     const hadFocus = layer.contains(document.activeElement);
     for (const [index, card] of cards) if (!visible.has(index)) { card.remove(); cards.delete(index); }
 
@@ -493,6 +596,8 @@ function mountGraph(data, root) {
       card.setAttribute('aria-posinset', String(position[index] + 1));
       card.setAttribute('aria-setsize', String(node.parent == null ? 1 : nodes[node.parent].children.length));
       card.setAttribute('aria-label', node.synthetic ? `${node.name}, ${statusText(node)}` : `${node.name}, ${node.status ?? 'unknown'}, ${node.duration_ms ?? 0} ms`);
+      if (detailIndex === index) card.setAttribute('aria-controls', detailRegion.id);
+      else card.removeAttribute('aria-controls');
       if (node.children.length) {
         card.setAttribute('aria-expanded', String(expanded.has(index)));
         const hidden = totals[index] - shownBelow[index];
@@ -504,6 +609,7 @@ function mountGraph(data, root) {
     if (!visible.has(tabStop)) tabStop = 0;
     renderConnectors();
     renderSelection();
+    positionDetails();
     if (hadFocus) cards.get(tabStop)?.focus({ preventScroll: true });
   }
 
@@ -534,23 +640,55 @@ function mountGraph(data, root) {
     nextButton.disabled = !origins.length;
   }
 
-  // --- detail panel --------------------------------------------------------------
-  function renderPanel() {
-    panel.hidden = selected == null;
-    if (selected == null) return;
-    const node = nodes[selected];
-    const meta = node.synthetic ? statusText(node) : `${node.status ?? 'unknown'} · ${node.duration_ms ?? 0} ms${node.id ? ` · ${node.id}` : ''}`;
-    panel.replaceChildren(h('h2', '', node.name), h('p', 'graph-detail-meta', meta));
+  // Keep same region node through geometry changes so focus and scroll survive.
+  function ensureDetails() {
+    if (detailRegion && detailIndex != null && Number(detailRegion.dataset.index) === detailIndex) return;
+    detailRegion?.remove();
+    detailRegion = null;
+    if (detailIndex == null || !visible.has(detailIndex)) return;
+    const node = nodes[detailIndex];
+    const region = h('div', 'graph-detail');
+    region.dataset.index = String(detailIndex);
+    region.id = `graph-detail-${detailIndex}`;
+    region.setAttribute('role', 'region');
+    region.setAttribute('aria-label', `Payload for ${node.name}`);
+    region.tabIndex = 0;
     let any = false;
     for (const [label, value] of [['Error', node.error], ['Input', node.input], ['Output', node.output], ['Attributes', node.attributes]]) {
       if (value == null) continue;
       any = true;
+      region.append(h('h3', '', label));
       const pre = h('pre', '', JSON.stringify(value, null, 2));
       pre.tabIndex = 0;
+      pre.setAttribute('role', 'group');
       pre.setAttribute('aria-label', label);
-      panel.append(h('h3', '', label), pre);
+      region.append(pre);
     }
-    if (!any && !node.synthetic) panel.append(h('p', 'graph-detail-empty', 'No payload was recorded.'));
+    if (!any) region.append(h('p', 'graph-detail-empty', 'No payload was recorded.'));
+    region.addEventListener('wheel', event => {
+      if (!event.ctrlKey && !event.metaKey) event.stopPropagation();
+    }, { passive: true });
+    region.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const index = detailIndex;
+      detailIndex = null;
+      renderStructure();
+      selected = null;
+      renderSelection();
+      restoringFocus = true;
+      cards.get(index)?.focus({ preventScroll: true });
+      restoringFocus = false;
+    });
+    detailsLayer.append(region);
+    detailRegion = region;
+  }
+
+  function positionDetails() {
+    if (detailRegion && detailIndex != null) {
+      detailRegion.style.transform = `translate(${positions[detailIndex].x}px, ${positions[detailIndex].y + CARD_H}px)`;
+    }
   }
 
   // --- actions -------------------------------------------------------------------
@@ -558,9 +696,9 @@ function mountGraph(data, root) {
     selected = index;
     tabStop = index;
     renderSelection();
-    renderPanel();
+    if (detailIndex != null && detailIndex !== index) { detailIndex = null; renderStructure(); }
     if (index == null) return;
-    // renderPanel may have resized the canvas; positions are measured after layout settles.
+    // Layout includes any expanded payload wrapper.
     if (center) centerOn(index, true); else keepVisible(index, true);
   }
 
@@ -569,6 +707,16 @@ function mountGraph(data, root) {
     const card = cards.get(index);
     if (document.activeElement === card) select(index);
     else card?.focus({ preventScroll: true });
+  }
+
+  function activateCard(index) {
+    detailIndex = detailIndex === index ? null : index;
+    selected = index;
+    tabStop = index;
+    renderStructure();
+    renderSelection();
+    fitExpandedTarget(index);
+    keepVisible(index, true);
   }
 
   function setExpanded(next, anchor) {
@@ -614,12 +762,20 @@ function mountGraph(data, root) {
     const result = nextFailure(nodes, origins, selected, expanded);
     if (result.refused) { announce(`Showing that failure would exceed ${CARD_LIMIT.toLocaleString('en-US')} cards.`, true); return; }
     if (result.expanded.size !== expanded.size) setExpanded(result.expanded);
+    detailIndex = result.index;
+    renderStructure();
     select(result.index, { center: true });
     cards.get(result.index)?.focus({ preventScroll: true });
     announce(`Failure ${origins.indexOf(result.index) + 1} of ${origins.length}: ${nodes[result.index].name}`);
   }
 
   // --- input -----------------------------------------------------------------------
+  canvas.addEventListener('pointerdown', event => {
+    const card = event.target.closest('.graph-card');
+    pointerFocusIndex = card ? Number(card.dataset.index) : null;
+  }, true);
+  canvas.addEventListener('pointercancel', () => { pointerFocusIndex = null; });
+  canvas.addEventListener('pointerup', () => { setTimeout(() => { pointerFocusIndex = null; }, 0); }, true);
   nextButton.addEventListener('click', goToNextFailure);
   zoomOut.addEventListener('click', () => zoomTo(scale / ZOOM_STEP));
   zoomIn.addEventListener('click', () => zoomTo(scale * ZOOM_STEP));
@@ -639,8 +795,13 @@ function mountGraph(data, root) {
     if (target.action == null) return;
     event.preventDefault();
     if (target.action === 'toggle') toggleCard(current);
+    else if (target.action === 'toggleDetails') activateCard(current);
     else if (target.action === 'nextFailure') goToNextFailure();
-    else if (target.action === 'close') { selected = null; renderSelection(); renderPanel(); }
+    else if (target.action === 'close') {
+      detailIndex = null; selected = null; renderStructure();
+      cards.get(current)?.focus({ preventScroll: true });
+      renderSelection();
+    }
     else if (target.index != null) {
       if (target.action === 'expand') {
         const next = new Set(expanded).add(current);
@@ -666,7 +827,7 @@ function mountGraph(data, root) {
 
   let drag = null;
   canvas.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('.graph-card, button, a, .graph-failures')) return;
+    if (event.button !== 0 || event.target.closest('.graph-card, .graph-detail, button, a, .graph-failures')) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, tx, ty, moved: false };
     canvas.setPointerCapture(event.pointerId);
   });
@@ -682,34 +843,18 @@ function mountGraph(data, root) {
   const endDrag = event => {
     if (!drag || event.pointerId !== drag.id) return;
     canvas.classList.remove('dragging');
-    if (!drag.moved && event.type === 'pointerup') { selected = null; renderSelection(); renderPanel(); }
+    if (!drag.moved && event.type === 'pointerup') { detailIndex = null; selected = null; renderStructure(); renderSelection(); }
     drag = null;
   };
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
 
-  panel.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    const back = cards.get(tabStop);
-    selected = null; renderSelection(); renderPanel();
-    restoringFocus = true;
-    back?.focus({ preventScroll: true });
-    restoringFocus = false;
-  });
-
-  new ResizeObserver(() => keepVisible(selected)).observe(canvas);
+  new ResizeObserver(() => { renderStructure(); fitExpandedTarget(detailIndex); keepVisible(selected); }).observe(canvas);
 
   // --- first paint -------------------------------------------------------------------
   renderStructure();
-  if (selected == null) {
-    renderPanel();
-    fitAll();
-  } else {
-    // Open the panel first so the canvas has its final width before centring.
-    if (innerWidth >= DOCK_MIN_WIDTH) renderPanel(); else panel.hidden = true;
-    centerOn(selected, false);
-  }
+  if (selected == null) fitAll();
+  else centerOn(selected, false);
   requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('graph-painted')));
 }
 

@@ -1,117 +1,111 @@
-/* Graph page. Dark canvas only inside #graph-root; the masthead and list pages keep the light theme. */
+/* Graph page uses the same paper and sheet surfaces as the rest of PocketTrace. */
 body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
 .graph-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.graph-page > .trace-header { width: min(62rem, calc(100% - 2.5rem)); margin: 1rem auto; }
-.graph-page > .trace-header .view-switch { margin: 0; }
-.graph-page > .trace-header .back { margin: 0; }
-.graph-page > .trace-header h1 { font-size: clamp(1.4rem, 3.2vw, 2.35rem); }
 .graph-page > noscript p { margin: 0; padding: 1rem 1.25rem; background: var(--sheet); }
 
-#graph-root { flex: 1; min-height: 0; display: flex; background: #15191a; }
+#graph-root { flex: 1; min-height: 0; display: flex; background: var(--paper); }
 
 .graph-canvas {
   position: relative; flex: 1; min-width: 0; min-height: 0;
   overflow: hidden; overflow: clip; /* clip: not even focus() may scroll the canvas */
-  background: #15191a; color: #e8ece6; touch-action: none; cursor: grab; user-select: none;
+  background: var(--paper); color: var(--ink); touch-action: none; cursor: grab; user-select: none;
   font: 13px/1.3 system-ui, sans-serif;
 }
 .graph-canvas.dragging { cursor: grabbing; }
 
-.graph-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
-.graph-layer.animated { transition: transform 150ms ease; }
+.graph-layer, .graph-detail-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.graph-layer.animated, .graph-detail-layer.animated { transition: transform 150ms ease; }
+.graph-detail-layer { pointer-events: none; }
 .graph-connectors { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
-.graph-connectors path { fill: none; stroke: #667275; stroke-width: 1.5; }
-.graph-connectors path.failure-edge { stroke: #ef6b62; stroke-width: 2.5; }
+.graph-connectors path { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+.graph-connectors path.failure-edge { stroke: var(--error); stroke-width: 2.5; }
 
 /* Cards */
 .graph-card {
   position: absolute; left: 0; top: 0; width: 220px; height: 56px;
   display: flex; align-items: center; gap: 10px; padding: 0 12px;
-  background: #232a2c; border: 1px solid #667275; border-radius: 10px; color: #e8ece6; cursor: pointer;
+  background: var(--sheet); border: 1px solid var(--control-border); border-radius: 10px; color: var(--ink); cursor: pointer;
   contain: layout style; /* each card is laid out on its own: first paint of 500 cards */
 }
-.graph-card.state-failed { border-color: #ef6b62; background: #2b2425; }
+.graph-card.state-failed { border-color: var(--error); background: var(--error-paper); }
 .graph-card:focus { outline: none; }
-.graph-card:focus-visible, .graph-card[aria-selected='true'] { outline: 2px solid #e8ece6; outline-offset: 3px; }
+.graph-card:focus-visible, .graph-card[aria-selected='true'] { outline: 2px solid var(--focus); outline-offset: 3px; }
 .graph-card.unattached { border-style: dashed; }
 
 .graph-marker {
   flex: none; width: 20px; height: 20px; display: grid; place-items: center;
-  border-radius: 6px; background: #8d9a96; color: #15191a; font: 700 12px/1 system-ui, sans-serif;
+  border-radius: 6px; background: var(--rule); color: var(--ink); font: 700 12px/1 system-ui, sans-serif;
 }
-.state-ok .graph-marker { background: #6fbf8f; }
-.state-failed .graph-marker { background: #ef6b62; }
-.state-running .graph-marker { background: #e0b04a; }
+.state-ok .graph-marker { background: var(--status-ok-mark); color: var(--status-ok); }
+.state-failed .graph-marker { background: var(--error); color: var(--sheet); }
+.state-running .graph-marker { background: var(--status-running-mark); color: var(--status-running); }
 
 .graph-card-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .has-children .graph-card-copy { padding-right: 30px; }
 .graph-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.2 ui-monospace, 'Cascadia Mono', Consolas, monospace; }
-.graph-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b3bdb8; font-size: 12px; }
+.graph-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 
 .graph-toggle { position: absolute; right: 0; top: 0; bottom: 0; width: 44px; display: grid; place-items: center; border-radius: 0 10px 10px 0; }
-.graph-toggle:hover .graph-badge { background: #3a4446; }
-.graph-badge { min-width: 22px; padding: 2px 6px; border: 1px solid #667275; border-radius: 11px; color: #e8ece6; font-size: 11px; text-align: center; }
-.graph-card.has-bar::before { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: #323c3e; }
-.graph-duration { position: absolute; left: 12px; bottom: 0; height: 3px; max-width: calc(100% - 24px); border-radius: 3px 3px 0 0; background: #8d9a96; }
-.graph-card.state-failed .graph-duration { background: #ef6b62; }
+.graph-toggle:hover .graph-badge { background: var(--hover); }
+.graph-badge { min-width: 22px; padding: 2px 6px; border: 1px solid var(--control-border); border-radius: 11px; color: var(--ink); font-size: 11px; text-align: center; }
+.graph-card.has-bar::before { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--control-border); }
+.graph-duration { position: absolute; left: 12px; bottom: 0; height: 3px; max-width: calc(100% - 24px); border-radius: 3px 3px 0 0; background: var(--muted); }
+.graph-card.state-failed .graph-duration { background: var(--error); }
 
 /* Overlay controls */
 .graph-overlay { position: absolute; inset: 0; pointer-events: none; }
 .graph-failures, .graph-zoom {
   position: absolute; pointer-events: auto; margin: 0;
-  background: #232a2c; border: 1px solid #667275; border-radius: 10px; color: #e8ece6;
+  background: var(--sheet); border: 1px solid var(--control-border); border-radius: 10px; color: var(--ink);
 }
 .graph-failures { right: 16px; top: 16px; display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 14px; }
-.graph-failure-pill { color: #ff8c84; font-size: 13px; white-space: nowrap; }
+.graph-failure-pill { color: var(--error); font-size: 13px; white-space: nowrap; }
 .graph-failure-pill:empty { display: none; }
 .graph-zoom { left: 16px; bottom: 16px; display: flex; gap: 4px; padding: 4px; }
 .graph-failures button, .graph-zoom button {
   min-width: 40px; min-height: 40px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px;
-  background: transparent; color: #e8ece6; font: 13px system-ui, sans-serif; cursor: pointer;
+  background: transparent; color: var(--ink); font: 13px system-ui, sans-serif; cursor: pointer;
 }
-.graph-failures button { background: #2d3638; }
-.graph-failures button:hover:not(:disabled), .graph-zoom button:hover { background: #333d40; }
-.graph-failures button:focus-visible, .graph-zoom button:focus-visible { outline: 2px solid #e8ece6; outline-offset: 1px; }
+.graph-failures button { background: var(--paper); }
+.graph-failures button:hover:not(:disabled), .graph-zoom button:hover { background: var(--hover); }
+.graph-failures button:focus-visible, .graph-zoom button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .graph-failures button:disabled { opacity: .5; cursor: not-allowed; }
 .graph-zoom button:nth-child(2) { min-width: 58px; font-variant-numeric: tabular-nums; }
 
 .graph-notice {
   position: absolute; top: 76px; left: 50%; max-width: calc(100% - 32px); padding: 8px 14px;
-  background: #e8ece6; color: #15191a; border-radius: 8px; pointer-events: none; opacity: 0; transform: translateX(-50%);
+  background: var(--ink); color: var(--sheet); border-radius: 8px; pointer-events: none; opacity: 0; transform: translateX(-50%);
 }
 .graph-notice.show { opacity: 1; pointer-events: auto; }
 .graph-notice a { color: inherit; }
 
-/* Detail panel */
+/* Payload region stays attached to its card and scrolls without panning the graph. */
 .graph-detail {
-  flex: none; width: 360px; padding: 20px; overflow: auto;
-  background: #1c2223; border-left: 1px solid #667275; color: #e8ece6; font: 14px/1.5 system-ui, sans-serif;
+  position: absolute; left: 0; top: 0; z-index: 1; box-sizing: border-box; pointer-events: auto;
+  width: min(340px, calc(100vw - 32px)); max-height: min(40vh, 360px); overflow: auto;
+  padding: 12px; background: var(--sheet); border: 1px solid var(--control-border); border-radius: 0 0 10px 10px;
+  color: var(--ink); font: 14px/1.5 system-ui, sans-serif; user-select: text; touch-action: pan-y;
 }
-.graph-detail[hidden] { display: none; }
-.graph-detail h2 { margin: 0; font: 600 16px/1.3 ui-monospace, 'Cascadia Mono', Consolas, monospace; overflow-wrap: anywhere; }
-.graph-detail h3 { margin: 20px 0 6px; font-size: 13px; font-weight: 600; color: #b3bdb8; }
-.graph-detail-meta, .graph-detail-empty { margin: 4px 0 0; color: #b3bdb8; font-size: 13px; overflow-wrap: anywhere; }
+.graph-detail h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.graph-detail h3:not(:first-child) { margin-top: 16px; }
+.graph-detail-empty { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .graph-detail pre {
-  margin: 0; max-height: 40vh; overflow: auto; padding: 12px; background: #15191a; border: 1px solid #667275; border-radius: 8px;
-  color: #e8ece6; font: 12px/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: none; margin: 0; overflow: visible; padding: 10px; background: var(--pre-paper); border-radius: 8px;
+  color: var(--pre-ink); font: 12px/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.graph-detail pre:focus-visible { outline: 2px solid #e8ece6; }
+.graph-detail pre:focus-visible { outline: 2px solid var(--focus); }
 
 @media (prefers-reduced-motion: no-preference) {
   .graph-failures button:active, .graph-zoom button:active { transform: translateY(1px); }
-  .graph-detail:not([hidden]) { animation: graph-detail-in 145ms ease-out both; }
+  .graph-detail { animation: graph-detail-in 145ms ease-out both; }
 }
 @keyframes graph-detail-in { from { opacity: .82; } to { opacity: 1; } }
 
 @media (max-width: 899px) {
-  .graph-page > .trace-header { width: calc(100% - 2rem); margin-block: .75rem; }
   .graph-page { min-height: 0; }
-  #graph-root { flex-direction: column; }
-  .graph-detail { width: auto; max-height: min(50vh, 422px); border-left: 0; border-top: 1px solid #667275; padding: 14px 16px; }
-  .graph-detail pre { max-height: 22vh; }
   .graph-failures { top: 72px; right: auto; left: 16px; }
   .graph-notice { top: 128px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .graph-layer.animated { transition: none; }
+  .graph-layer.animated, .graph-detail-layer.animated { transition: none; }
 }

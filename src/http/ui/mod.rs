@@ -16,16 +16,17 @@ use crate::{
 };
 
 pub(crate) use assets::{APP_CSS, APP_JS};
+pub(crate) const THEME_JS: &str = include_str!("assets/theme.js");
 pub(crate) const GRAPH_JS: &str = include_str!("assets/graph.js");
 pub(crate) const GRAPH_CSS: &str = include_str!("assets/graph.css");
 
 use escape::{display_app, html_escape, status_class, url_encode, url_encode_path_segment};
 
-const BRAND: &str = r#"<header class="masthead"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">PT</span>PocketTrace</a><span class="masthead-note">Local trace inspector</span></header>"#;
+const BRAND: &str = r#"<header class="masthead"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true">PT</span>PocketTrace</a><span class="masthead-note">Local trace inspector</span><button class="theme-toggle" type="button" aria-label="Toggle dark theme" aria-pressed="false" hidden>Dark theme</button></header>"#;
 
 fn page_start(title: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body>{BRAND}",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><script src=\"/assets/theme.js\"></script><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body>{BRAND}",
         html_escape(title)
     )
 }
@@ -78,7 +79,7 @@ pub(crate) fn render_trace_list(
             "<section class=\"empty\"><h2>{title}</h2><p>{help}</p></section>"
         );
     } else {
-        html.push_str("<div class=\"trace-columns\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span></div><ul class=\"trace-list\" role=\"list\" aria-label=\"Captured traces\">");
+        html.push_str("<div class=\"trace-columns\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span><span>Graph</span></div><ul class=\"trace-list\" role=\"list\" aria-label=\"Captured traces\">");
         for trace in traces {
             let encoded_id = url_encode_path_segment(&trace.id);
             let safe_name = html_escape(&trace.name);
@@ -203,7 +204,7 @@ pub(crate) fn render_graph_page(stored: &StoredTrace) -> Result<String> {
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     let page = format!(
-        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\"><main class=\"graph-page\">{}<noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
+        "{}<link rel=\"stylesheet\" href=\"/assets/graph.css\">{}<main class=\"graph-page\"><noscript><p>The graph needs JavaScript. <a href=\"/traces/{}\">View the trace list</a>.</p></noscript><div id=\"graph-root\"></div><script id=\"graph-data\" type=\"application/json\">{json}</script><script type=\"module\" src=\"/assets/graph.js\"></script></main></body></html>",
         page_start(&format!("{} — Graph", stored.trace.name)),
         render_trace_header(stored, true),
         url_encode_path_segment(&stored.trace.id)
@@ -216,7 +217,7 @@ pub(crate) fn render_trace_page(stored: &StoredTrace) -> Result<String> {
     let count = stored.spans.len();
     let noun = if count == 1 { "span" } else { "spans" };
     let mut html = format!(
-        "{}<main class=\"workspace report\">{}<section class=\"execution\" aria-labelledby=\"execution-path\"><header class=\"section-heading\"><h2 id=\"execution-path\">Execution path</h2><span>{count} {noun}</span></header>",
+        "{}{}<main class=\"workspace report\"><section class=\"execution\" aria-labelledby=\"execution-path\"><header class=\"section-heading\"><h2 id=\"execution-path\">Execution path</h2><span>{count} {noun}</span></header>",
         page_start(&format!("{} — PocketTrace", trace.name)),
         render_trace_header(stored, false)
     );

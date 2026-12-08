@@ -274,6 +274,11 @@ fn route(
                 ui::render_trace_list(&traces, page, has_next, &filter),
             ))
         }
+        ("GET", "/assets/theme.js") => Ok((
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            ui::THEME_JS.into(),
+        )),
         ("GET", "/assets/app.css") => Ok(("200 OK", "text/css; charset=utf-8", ui::APP_CSS.into())),
         ("GET", "/assets/app.js") => Ok((
             "200 OK",

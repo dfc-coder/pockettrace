@@ -37,6 +37,23 @@ fn trace_for_render(snapshot: &Snapshot, trace_id: &str) -> StoredTrace {
 }
 
 #[test]
+fn all_views_bootstrap_theme_once_before_stylesheet_and_expose_one_toggle() -> Result<()> {
+    let snapshot: Snapshot = serde_json::from_str(MULTI_RUN_JSON)?;
+    let stored = trace_for_render(&snapshot, "trace_1");
+    let index = render_index_page(&[], 1, false, &empty_filter());
+    let detail = render_trace_page(&stored)?;
+    let graph = render_graph_page(&stored)?;
+    for page in [&index, &detail, &graph] {
+        assert_eq!(page.matches("/assets/theme.js").count(), 1);
+        assert_eq!(page.matches("class=\"theme-toggle\"").count(), 1);
+        assert!(page.find("/assets/theme.js").unwrap() < page.find("/assets/app.css").unwrap());
+        assert!(page.contains("aria-label=\"Toggle dark theme\""));
+        assert!(page.contains("aria-pressed=\"false\" hidden>"));
+    }
+    Ok(())
+}
+
+#[test]
 fn graph_data_block_escapes_hostile_content_and_preserves_graph_data() -> Result<()> {
     let trace = Trace {
         id: "t".into(),
@@ -350,6 +367,7 @@ fn trace_views_share_one_accessible_header_and_graph_has_no_canvas_heading() -> 
             "aria-current=\"page\" href=\"/traces/trace_1{}\">{active}</a>",
             if active == "Graph" { "/graph" } else { "" }
         )));
+        assert!(page.find("<header class=\"trace-header\"").unwrap() < page.find("<main").unwrap());
         assert!(page.find("<h1").unwrap() < page.find("view-switch").unwrap());
     }
     let graph = render_graph_page(&stored)?;
@@ -370,6 +388,7 @@ fn ui_pages_render_traces() -> Result<()> {
     );
     assert!(index.contains("Captured traces"));
     assert!(index.contains("2 traces"));
+    assert!(index.contains("<div class=\"trace-columns\" aria-hidden=\"true\"><span>Trace</span><span>Duration</span><span>Status</span><span>Graph</span></div>"));
     assert!(index.contains("trace-row-item status-failed"));
     assert!(!index.contains("role=\"listitem\""));
     assert!(index.contains("/traces/trace_1"));
