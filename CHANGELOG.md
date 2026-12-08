@@ -5,9 +5,11 @@
 ### Added
 
 - Add a graph view of a trace at `/traces/<id>/graph`, reached from a new `List | Graph` switch: cards and
-  connectors on a pan-and-zoom canvas, collapsible branches, a detail panel, failure marking with `Next failure`,
-  a duration bar per card and full keyboard support. The list view stays the default and the no-JavaScript
-  fallback. No new dependency, API, or CSP change.
+  connectors on a pan-and-zoom canvas, collapsible branches, inline node details, failure navigation, duration
+  bars and keyboard support. The list view stays the default and the no-JavaScript fallback. No new dependency,
+  API or CSP change.
+- Add an optional dark theme that follows the system preference until a local choice is saved, across trace list,
+  detail and graph views.
 
 ### Security
 
