@@ -50,6 +50,7 @@ PocketTrace is designed for one person on a trusted computer. It has no sign-in 
 - [Beta downloads, checksum steps and platform notes](docs/BETA.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Trace format, CLI and HTTP reference](docs/CONTRACTS.md)
+- [Technical reference and security posture](docs/REFERENCE.md)
 - [Developer guide (build from source)](docs/GETTING_STARTED.md)
 - [Release policy](docs/RELEASE.md)
 - [MIT license](LICENSE)
