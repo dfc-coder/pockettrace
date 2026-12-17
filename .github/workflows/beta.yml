@@ -125,7 +125,7 @@ jobs:
           root="$PWD"
           bin="$root/$SDK_BINARY"
           smoke="$root/scripts/smoke-sdks.py"
-          (cd sdk/python && python -B -m unittest -v)
+          (cd sdk/python && POCKETTRACE_BIN="$bin" python -B -m unittest -v)
           python -B "$smoke" "$bin" python -B sdk/python/demo.py
           (cd sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund && npm test)
           python -B "$smoke" "$bin" node sdk/typescript/demo.mjs
@@ -135,6 +135,15 @@ jobs:
           cargo test --manifest-path sdk/rust/Cargo.toml --locked
           python -B "$smoke" "$bin" cargo run --locked --manifest-path sdk/rust/Cargo.toml --example demo --
           git diff --exit-code
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test Python capture on supported floor
+        env:
+          POCKETTRACE_BIN: ${{ github.workspace }}/${{ matrix.binary }}
+        working-directory: sdk/python
+        run: python -B -m unittest -v
 
       - name: Keep the exact verified archive and checksum
         if: github.event_name == 'push'

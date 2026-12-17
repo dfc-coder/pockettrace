@@ -8,6 +8,7 @@ use crate::{
 };
 
 const REDACTED: &str = "[REDACTED]";
+// Mirrored by sdk/python/pockettrace_capture.py; keep both lists aligned.
 const SENSITIVE_KEYS: [&str; 16] = [
     "password",
     "passwd",

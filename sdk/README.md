@@ -21,10 +21,29 @@ export the execution tree; the full span payload is shown in the inspector.
 | Go | Go 1.24+ | `cd sdk/go`, then `go run ./cmd/demo 4319 example.go` |
 | Rust | Rust 1.99+ | `cargo run --locked --manifest-path sdk/rust/Cargo.toml --example demo -- 4319 example.rust` |
 
+## Capture Python function calls
+
+Python's explicit SDK works on Python 3.11+, but automatic function capture requires Python 3.12+ (`sys.monitoring`). Install this checkout, then run an unmodified script or wrap a known entry point:
+
+```sh
+python -m pockettrace_capture --out run.json app.py
+pockettrace validate run.json
+pockettrace ingest run.json
+```
+
+```python
+from pockettrace_capture import capture
+with capture("checkout", app="shop", out="run.json"):
+    checkout()
+```
+
+Capture records function arguments and returns, which may contain secrets. Name and credential-pattern redaction is partial; positional `*args` and innocent-looking values may still expose secrets. Use `--no-values` to capture structure and timing only, and review snapshots before sharing.
+
 ## Use a local checkout from another project
 
 - **Python:** `pip install /path/to/pockettrace/sdk/python`; import `Trace` and
-  `send` from `pockettrace_sdk`.
+  `send` from `pockettrace_sdk`. Automatic capture uses the same module and
+  requires Python 3.12+.
 - **TypeScript:** build `sdk/typescript` as above, then run
   `npm install /path/to/pockettrace/sdk/typescript` in the consuming application.
   Import `Trace` and `send` from `pockettrace-sdk`. This is a Node.js SDK, not a
