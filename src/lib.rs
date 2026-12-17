@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod config;
+pub mod diff;
 pub mod domain;
 pub mod export;
 pub mod http;

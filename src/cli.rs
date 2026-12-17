@@ -80,6 +80,7 @@ pub fn run_with_db_path(args: impl Iterator<Item = String>, db_path: &Path) -> R
                 Err(err) => Err(err.context("see docs/CONTRACTS.md or docs/TROUBLESHOOTING.md")),
             }
         }
+        Some("diff") => diff_command(args, db_path),
         Some("tree") => {
             let Some(trace_id) = args.next() else {
                 bail!("usage: pockettrace help");
@@ -116,6 +117,47 @@ pub fn run_with_db_path(args: impl Iterator<Item = String>, db_path: &Path) -> R
     }
 }
 
+fn diff_command(mut args: impl Iterator<Item = String>, db_path: &Path) -> Result<()> {
+    let Some(base) = args.next() else {
+        bail!("usage: pockettrace help");
+    };
+    let Some(candidate) = args.next() else {
+        bail!("usage: pockettrace help");
+    };
+    let mut json = false;
+    let mut ignore_keys = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            "--ignore" => {
+                let Some(key) = args.next() else {
+                    bail!("usage: pockettrace help");
+                };
+                ignore_keys.push(key);
+            }
+            _ => bail!("usage: pockettrace help"),
+        }
+    }
+    let store = SqliteStore::open(db_path)?;
+    let left = store
+        .load_trace(&base)?
+        .ok_or_else(|| anyhow::anyhow!("trace not found: {}", crate::render::single_line(&base)))?;
+    let right = store.load_trace(&candidate)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "trace not found: {}",
+            crate::render::single_line(&candidate)
+        )
+    })?;
+    let diff = crate::diff::diff_traces(&left, &right, &crate::diff::Options { ignore_keys });
+    if json {
+        let text = serde_json::to_string(&diff)?;
+        println!("{}", crate::render::escape_json_invisible(&text));
+    } else {
+        print!("{}", crate::render::render_diff_text(&diff));
+    }
+    Ok(())
+}
+
 fn parse_global_flags(
     args: impl Iterator<Item = String>,
     default_db_path: &Path,
@@ -146,7 +188,7 @@ fn parse_global_flags(
 }
 
 pub fn usage_text() -> String {
-    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|tree <trace-id>|ingest <file>|validate <file>|delete <trace-id>|delete --all]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n  delete    delete one trace or explicitly delete all data\n\nDeletion does not remove copies in exports, backups, filesystem copies or snapshots, and is not a forensic guarantee.\n"
+    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|diff <base> <cand> [--json] [--ignore <key>]...|tree <trace-id>|ingest <file>|validate <file>|delete <trace-id>|delete --all]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  diff      compare behavior in two stored traces\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n  delete    delete one trace or explicitly delete all data\n\nDeletion does not remove copies in exports, backups, filesystem copies or snapshots, and is not a forensic guarantee.\n"
         .to_string()
 }
 

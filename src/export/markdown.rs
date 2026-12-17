@@ -109,23 +109,12 @@ fn render_json_section(out: &mut String, title: &str, value: &Value) {
     let _ = writeln!(out, "## {title}");
     let _ = writeln!(out, "```json");
     let json = serde_json::to_string_pretty(&redacted).unwrap_or_default();
-    let mut escaped = String::with_capacity(json.len());
-    for character in json.chars() {
-        if character != '\n'
-            && (character.is_control() || crate::render::is_invisible_format(character))
-        {
-            for unit in character.encode_utf16(&mut [0; 2]) {
-                let _ = write!(escaped, "\\u{unit:04x}");
-            }
-        } else {
-            escaped.push(character);
-        }
-    }
+    let escaped = crate::render::escape_json_invisible(&json);
     let _ = writeln!(out, "{escaped}");
     let _ = writeln!(out, "```");
 }
 
-fn redact_sensitive(value: Value) -> Value {
+pub(crate) fn redact_sensitive(value: Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.into_iter()
@@ -144,7 +133,7 @@ fn redact_sensitive(value: Value) -> Value {
     }
 }
 
-fn is_sensitive_key(key: &str) -> bool {
+pub(crate) fn is_sensitive_key(key: &str) -> bool {
     let key: String = key
         .to_ascii_lowercase()
         .chars()

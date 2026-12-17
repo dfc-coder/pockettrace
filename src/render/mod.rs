@@ -1,4 +1,9 @@
+mod diff;
+mod json_escape;
 mod tree;
+
+pub(crate) use diff::render_diff_text;
+pub(crate) use json_escape::escape_json_invisible;
 
 use std::borrow::Cow;
 

@@ -161,6 +161,56 @@ fn delete_command_removes_one_or_all_traces_and_rejects_bad_shapes() {
 }
 
 #[test]
+fn pockettrace_diff_json_reports_nested_first_divergence() {
+    let bin = env!("CARGO_BIN_EXE_pockettrace");
+    let cwd = temp_dir();
+    let db = db_path(&cwd);
+    let make = |trace_id: &str, amount: i64| {
+        serde_json::json!({
+            "schema_version": 1,
+            "traces": [{"id":trace_id,"app":"shop","name":"checkout","duration_ms":1,"status":"ok"}],
+            "spans": [
+                {"id":format!("{trace_id}-root"),"trace_id":trace_id,"parent_span_id":null,"name":"checkout","duration_ms":1,"status":"ok"},
+                {"id":format!("{trace_id}-child"),"trace_id":trace_id,"parent_span_id":format!("{trace_id}-root"),"name":"calculate_discount","duration_ms":1,"status":"ok","output":{"amount":amount},"attributes":{"pt":{"fn":"calculate_discount"}}}
+            ]
+        })
+    };
+    for (id, amount) in [("base", 10), ("candidate", 15)] {
+        let file = cwd.join(format!("{id}.json"));
+        fs::write(&file, make(id, amount).to_string()).unwrap();
+        run(
+            bin,
+            &cwd,
+            &[
+                "--db-path",
+                db.to_str().unwrap(),
+                "ingest",
+                file.to_str().unwrap(),
+            ],
+        );
+    }
+    let output = run(
+        bin,
+        &cwd,
+        &[
+            "--db-path",
+            db.to_str().unwrap(),
+            "diff",
+            "base",
+            "candidate",
+            "--json",
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let first =
+        result["entries"][result["first_divergence"].as_u64().unwrap() as usize]["function"]
+            .as_str()
+            .unwrap();
+    assert_eq!(first, "calculate_discount");
+    fs::remove_dir_all(cwd).unwrap();
+}
+
+#[test]
 fn pockettrace_version_prints_binary_version() {
     let bin = env!("CARGO_BIN_EXE_pockettrace");
     let cwd = temp_dir();

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Add `pockettrace diff` for deterministic behavioral comparison of stored traces, with bounded results, partial secret redaction, text output, and JSON output.
 - Add Python 3.12+ function capture through `python -m pockettrace_capture` or `capture()`, with bounded spans, source-side redaction, and offline snapshot output.
 - Add a graph view of a trace at `/traces/<id>/graph`, reached from a new `List | Graph` switch: cards and
   connectors on a pan-and-zoom canvas, collapsible branches, inline node details, failure navigation, duration
