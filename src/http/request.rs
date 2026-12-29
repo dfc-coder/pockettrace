@@ -1,9 +1,16 @@
-use std::io::{BufRead, BufReader, ErrorKind, Read};
-use std::net::TcpStream;
-use std::time::Instant;
+use std::io;
+
+use hyper::{
+    body::{Body as _, Incoming},
+    http::request::Parts,
+};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt},
+    time::{Instant, timeout_at},
+};
 
 use crate::config::{
-    HTTP_REQUEST_TIMEOUT, HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_PATH_LEN,
+    HTTP_REQUEST_TIMEOUT, HTTP_TIMEOUT, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_HEADERS, MAX_PATH_LEN,
 };
 
 pub struct HttpRequest {
@@ -11,23 +18,6 @@ pub struct HttpRequest {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-}
-
-#[derive(Debug)]
-pub enum RequestError {
-    Bad(&'static str),
-    Closed,
-    PayloadTooLarge,
-}
-
-impl std::fmt::Display for RequestError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Bad(reason) => formatter.write_str(reason),
-            Self::Closed => formatter.write_str("connection closed"),
-            Self::PayloadTooLarge => formatter.write_str("payload too large"),
-        }
-    }
 }
 
 impl HttpRequest {
@@ -39,234 +29,208 @@ impl HttpRequest {
     }
 }
 
-pub fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestError> {
-    // Reads use blocking sockets with timeouts.
-    stream.set_nonblocking(false)?;
-    stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
-
-    let deadline = Instant::now() + HTTP_REQUEST_TIMEOUT;
-    let mut reader = BufReader::new(stream);
-    let first = read_http_line(
-        &mut reader,
-        MAX_HEADER_BYTES,
-        "request line too large",
-        deadline,
-    )?;
-    let mut parts = first.split_whitespace();
-    let method = parts
-        .next()
-        .ok_or(RequestError::Bad("missing method"))?
-        .to_string();
-    let path = parts
-        .next()
-        .ok_or(RequestError::Bad("missing path"))?
-        .to_string();
-    let version = parts
-        .next()
-        .ok_or(RequestError::Bad("missing http version"))?;
-    if parts.next().is_some() {
-        return Err(RequestError::Bad("extra request-line parts"));
-    }
-    if version != "HTTP/1.1" {
-        return Err(RequestError::Bad("unsupported http version"));
-    }
-    if path.len() > MAX_PATH_LEN {
-        return Err(RequestError::Bad("path too long"));
-    }
-    if !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return Err(RequestError::Bad("invalid method"));
-    }
-
-    let mut header_bytes = first.len();
-    let mut headers = Vec::new();
+pub async fn preflight<R: AsyncBufRead + Unpin>(
+    read: &mut R,
+    accepted: Instant,
+) -> io::Result<Vec<u8>> {
+    let deadline = accepted + HTTP_REQUEST_TIMEOUT;
+    let mut head = Vec::new();
     loop {
-        let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
-        let line = read_http_line(&mut reader, remaining, "headers too large", deadline)?;
-        header_bytes += line.len();
-        if line == "\r\n" || line == "\n" {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let available = timeout_at(deadline.min(now + HTTP_TIMEOUT), read.fill_buf())
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)??;
+        if available.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let count = available
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(available.len(), |i| i + 1);
+        if head.len().saturating_add(count) > MAX_HEADER_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        head.extend_from_slice(&available[..count]);
+        read.consume(count);
+        if head.ends_with(b"\n\n") || head.ends_with(b"\n\r\n") {
             break;
         }
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(RequestError::Bad("malformed header"));
-        };
-        if name.is_empty() {
-            return Err(RequestError::Bad("empty header name"));
-        }
-        if !name.bytes().all(is_token) {
-            return Err(RequestError::Bad("invalid header name"));
-        }
-        headers.push((name.to_string(), value.trim().to_string()));
     }
-
-    let host_count = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
-        .count();
-    if host_count != 1 {
-        return Err(RequestError::Bad("invalid host header count"));
-    }
-    for single in ["origin", "sec-fetch-site"] {
-        let count = headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case(single))
-            .count();
-        if count > 1 {
-            return Err(RequestError::Bad("duplicate header"));
-        }
-    }
-
-    if headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut headers);
+    if request.parse(&head) != Ok(httparse::Status::Complete(head.len()))
+        || request.version != Some(1)
+        || request
+            .method
+            .is_none_or(|method| !method.bytes().all(|byte| byte.is_ascii_uppercase()))
     {
-        return Err(RequestError::Bad("transfer-encoding unsupported"));
+        return Err(io::ErrorKind::InvalidData.into());
     }
-
-    let content_lengths = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map(|(_, value)| {
-            if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(RequestError::Bad("invalid content-length"));
+    if request.path.is_some_and(|path| path.len() > MAX_PATH_LEN) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut host = 0;
+    let mut origin = 0;
+    let mut fetch_site = 0;
+    let mut content_type = 0;
+    let mut content_encoding = 0;
+    let mut length = None;
+    for header in request.headers {
+        match header.name.to_ascii_lowercase().as_str() {
+            "host" => host += 1,
+            "origin" => origin += 1,
+            "sec-fetch-site" => fetch_site += 1,
+            "content-type" => content_type += 1,
+            "content-encoding" => content_encoding += 1,
+            "content-length" => {
+                if length.is_some() || !header.value.iter().all(u8::is_ascii_digit) {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData));
+                }
+                length = Some(
+                    std::str::from_utf8(header.value)
+                        .ok()
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
+                );
             }
-            value
-                .parse::<usize>()
-                .map_err(|_| RequestError::Bad("invalid content-length"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if content_lengths.len() > 1 {
-        return Err(RequestError::Bad("duplicate content-length"));
+            "transfer-encoding" => return Err(io::ErrorKind::InvalidData.into()),
+            _ => {}
+        }
     }
-    if method == "POST" && content_lengths.is_empty() {
-        return Err(RequestError::Bad("missing content-length"));
+    if request.method == Some("POST") && length.is_none() {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let content_length = content_lengths.first().copied().unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
-        return Err(RequestError::PayloadTooLarge);
+    if host != 1 || origin > 1 || fetch_site > 1 || content_type > 1 || content_encoding > 1 {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let mut body = vec![0; content_length];
-    read_body_until(&mut reader, &mut body, deadline)?;
+    if length.is_some_and(|length| length > MAX_BODY_BYTES) {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    Ok(head)
+}
+
+pub fn from_hyper(parts: Parts) -> Result<HttpRequest, &'static str> {
+    let path = parts.uri.to_string();
+    let mut headers = Vec::with_capacity(parts.headers.len());
+    for (name, value) in &parts.headers {
+        let value = value.to_str().map_err(|_| "invalid header value")?;
+        headers.push((name.as_str().to_owned(), value.to_owned()));
+    }
     Ok(HttpRequest {
-        method,
+        method: parts.method.as_str().to_owned(),
         path,
         headers,
-        body,
+        body: Vec::new(),
     })
 }
 
-fn is_token(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
-}
-
-fn read_http_line(
-    reader: &mut BufReader<&mut TcpStream>,
-    max_bytes: usize,
-    too_large: &'static str,
-    deadline: Instant,
-) -> Result<String, RequestError> {
-    let mut line = Vec::new();
+pub async fn read_body(mut incoming: Incoming, deadline: Instant) -> Result<Vec<u8>, &'static str> {
+    if incoming
+        .size_hint()
+        .upper()
+        .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+    {
+        return Err("payload too large");
+    }
+    let mut body = Vec::new();
     loop {
-        set_read_timeout(reader.get_mut(), deadline)?;
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Err(RequestError::Closed);
-        }
-        let length = available
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(available.len(), |index| index + 1);
-        if line.len().saturating_add(length) > max_bytes {
-            return Err(RequestError::Bad(too_large));
-        }
-        let complete = available[length - 1] == b'\n';
-        line.extend_from_slice(&available[..length]);
-        reader.consume(length);
-        if complete {
-            return String::from_utf8(line)
-                .map_err(|_| RequestError::Bad("request contains invalid UTF-8"));
+        let frame_deadline = deadline.min(Instant::now() + HTTP_TIMEOUT);
+        let frame = tokio::time::timeout_at(
+            frame_deadline,
+            http_body_util::BodyExt::frame(&mut incoming),
+        )
+        .await
+        .map_err(|_| "request timed out")?;
+        let Some(frame) = frame else { break };
+        let frame = frame.map_err(|_| "incomplete body")?;
+        if let Ok(data) = frame.into_data() {
+            if body.len().saturating_add(data.len()) > MAX_BODY_BYTES {
+                return Err("payload too large");
+            }
+            body.extend_from_slice(&data);
         }
     }
-}
-
-fn read_body_until(
-    reader: &mut BufReader<&mut TcpStream>,
-    mut body: &mut [u8],
-    deadline: Instant,
-) -> Result<(), RequestError> {
-    while !body.is_empty() {
-        set_read_timeout(reader.get_mut(), deadline)?;
-        let read = reader.read(body)?;
-        if read == 0 {
-            return Err(RequestError::Bad("incomplete body"));
-        }
-        body = &mut body[read..];
-    }
-    Ok(())
-}
-
-fn set_read_timeout(stream: &TcpStream, deadline: Instant) -> Result<(), RequestError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(RequestError::Bad("request timed out"));
-    }
-    stream.set_read_timeout(Some(remaining.min(HTTP_TIMEOUT)))?;
-    Ok(())
-}
-
-fn is_interrupted_client_read(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        ErrorKind::BrokenPipe
-            | ErrorKind::ConnectionAborted
-            | ErrorKind::ConnectionReset
-            | ErrorKind::TimedOut
-            | ErrorKind::WouldBlock
-    )
-}
-
-impl From<std::io::Error> for RequestError {
-    fn from(err: std::io::Error) -> Self {
-        if is_interrupted_client_read(&err) {
-            Self::Closed
-        } else {
-            Self::Bad("header read interrupted")
-        }
-    }
+    Ok(body)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Write,
-        net::{TcpListener, TcpStream},
-        thread,
-        time::{Duration, Instant},
-    };
+    use super::preflight;
+    use tokio::io::BufReader;
 
-    use super::{RequestError, read_request, set_read_timeout};
+    #[tokio::test]
+    async fn hyper_reads_body_from_the_prefetched_stream() {
+        use std::convert::Infallible;
 
-    #[test]
-    fn request_reader_uses_blocking_mode_for_an_accepted_socket() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut server, _) = listener.accept().unwrap();
-        server.set_nonblocking(true).unwrap();
-        let handler = thread::spawn(move || read_request(&mut server));
-        thread::sleep(Duration::from_millis(50));
-        let sent = client.write_all(b"GET /health HTTP/1.1\r\nHost: localhost:4319\r\n\r\n");
-        assert_eq!(handler.join().unwrap().unwrap().path, "/health");
-        sent.unwrap();
+        use http_body_util::{BodyExt, Full};
+        use hyper::{Response, body::Incoming, server::conn::http1, service::service_fn};
+        use hyper_util::rt::{TokioIo, TokioTimer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut client, server) = tokio::io::duplex(4096);
+        client
+            .write_all(
+                b"POST /sample HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nabcde",
+            )
+            .await
+            .unwrap();
+        let connection = tokio::spawn(async move {
+            let (read, write) = tokio::io::split(server);
+            let mut read = tokio::io::BufReader::new(read);
+            let head = preflight(&mut read, tokio::time::Instant::now())
+                .await
+                .unwrap();
+            let io = TokioIo::new(tokio::io::join(
+                std::io::Cursor::new(head).chain(read),
+                write,
+            ));
+            http1::Builder::new()
+                .timer(TokioTimer::new())
+                .keep_alive(false)
+                .half_close(true)
+                .serve_connection(
+                    io,
+                    service_fn(|request: hyper::Request<Incoming>| async move {
+                        let body = request.into_body().collect().await.unwrap().to_bytes();
+                        Ok::<_, Infallible>(Response::new(Full::new(body)))
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        connection.await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+        assert!(response.ends_with(b"\r\n\r\nabcde"));
     }
 
-    #[test]
-    fn expired_request_deadline_stops_before_reading() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        assert!(matches!(
-            set_read_timeout(&server, Instant::now()),
-            Err(RequestError::Bad("request timed out"))
-        ));
-        drop(client);
+    #[tokio::test]
+    async fn rejects_unsupported_transfer_encoding_at_the_header_boundary() {
+        let raw = b"POST /api/snapshots HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let mut reader = BufReader::new(&raw[..]);
+        assert_eq!(
+            preflight(&mut reader, tokio::time::Instant::now())
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_content_length_before_hyper_normalizes_headers() {
+        let raw = b"POST /sample HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n";
+        let mut reader = BufReader::new(&raw[..]);
+        assert_eq!(
+            preflight(&mut reader, tokio::time::Instant::now())
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 }

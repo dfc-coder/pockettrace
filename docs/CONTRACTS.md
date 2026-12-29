@@ -59,7 +59,7 @@ Optional:
 
 ### Limits summary
 
-- Max request line and HTTP headers combined: 16 KiB
+- Max request line and HTTP headers combined: 16 KiB; max header fields: 100
 - Max HTTP body and CLI snapshot file: 1 MiB
 - Total request-read deadline: 15 seconds
 - Max live SSE connections: 2
@@ -120,9 +120,11 @@ with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 ### HTTP reference
 
 - `GET /health` returns `ok` without DB paths, trace ids, or payload data.
-- `POST /api/snapshots` ingests one snapshot JSON document.
-- content type: `application/json`
-- ingest is local-first and bounded by the HTTP request limits
+- `POST /api/snapshots` ingests one snapshot JSON document with `Content-Type: application/json`.
+- Snapshot and shutdown POST requests require one valid `Content-Length`. `Transfer-Encoding` is rejected before reading the body.
+- Ingest is local-first. Host, Origin, Fetch Metadata and ingest media type are checked before consuming a body.
+
+Hyper handles HTTP/1.1 framing; PocketTrace checks the original headers first so disallowed framing cannot be normalized into an admissible request ([RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)). Both stages use the same 100-header limit ([Hyper's documented default](https://docs.rs/hyper/1.13.1/hyper/server/conn/http1/struct.Builder.html#method.max_headers)). Responses that can be decided from headers don't wait for the upload ([RFC 9110 §10.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.1)).
 
 #### Trace pages
 
@@ -168,7 +170,7 @@ Behaviour worth knowing:
 | `409` | Trace or span ID conflicts with stored contents | `conflict: <message>\n` |
 | `413` | Request body exceeds 1 MiB | Generic |
 | `415` | Unsupported content type | Generic |
-| `400` | Malformed request: missing or duplicate `Host`, duplicate `Origin`/`Sec-Fetch-Site`, invalid header name or `Content-Length` | `bad request\n` |
+| `400` | Malformed request, unsupported `Transfer-Encoding`, or too many request headers | `bad request\n` |
 | `403` | Host or Origin is not allowed, or `Sec-Fetch-Site` is `cross-site`/`same-site` | Generic |
 | `500` | Unexpected server failure | `internal server error\n` |
 

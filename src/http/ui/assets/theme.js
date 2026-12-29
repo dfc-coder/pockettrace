@@ -25,7 +25,10 @@
   const apply = theme => {
     root.dataset.theme = theme;
     const button = document.querySelector('.theme-toggle');
-    if (button) button.setAttribute('aria-pressed', String(theme === 'dark'));
+    if (button) {
+      button.textContent = theme === 'dark' ? 'Light theme' : 'Dark theme';
+      button.setAttribute('aria-pressed', String(theme === 'dark'));
+    }
   };
   const saved = storedChoice();
   if (saved) choice = saved;
@@ -35,7 +38,7 @@
     const button = document.querySelector('.theme-toggle');
     if (button) {
       button.hidden = false;
-      button.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'));
+      apply(root.dataset.theme);
       button.addEventListener('click', () => {
         choice = root.dataset.theme === 'dark' ? 'light' : 'dark';
         apply(choice);

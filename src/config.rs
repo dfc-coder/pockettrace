@@ -2,6 +2,7 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+pub const MAX_HEADERS: usize = 100;
 pub const MAX_TRACES: usize = 100;
 pub const MAX_SPANS: usize = 5000;
 pub const MAX_ID_LEN: usize = 200;

@@ -1020,6 +1020,7 @@ fn sse_limit_preserves_workers_for_requests_and_releases_slots() {
     );
     assert!(rejected.starts_with("HTTP/1.1 503 Service Unavailable"));
     assert!(get(addr, "/health").starts_with("HTTP/1.1 200 OK"));
+    streams[0].shutdown(Shutdown::Write).unwrap();
     streams[0].shutdown(Shutdown::Both).unwrap();
     streams.clear();
     assert!(post_snapshot(addr, &snapshot_json(78)).starts_with("HTTP/1.1 200 OK"));
