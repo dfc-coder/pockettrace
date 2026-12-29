@@ -121,7 +121,8 @@ with its WAL state through SQLite's backup API or after a quiescent checkpoint.
 
 - `GET /health` returns `ok` without DB paths, trace ids, or payload data.
 - `POST /api/snapshots` ingests one snapshot JSON document with `Content-Type: application/json`.
-- Snapshot and shutdown POST requests require one valid `Content-Length`. `Transfer-Encoding` is rejected before reading the body.
+- Snapshot and shutdown POST requests require one valid `Content-Length`. Outside the enabled OTLP route, `Transfer-Encoding` is rejected before reading the body.
+- `POST /v1/traces` is inactive unless `POCKETTRACE_OTLP=1` and the server binds loopback. When enabled, it accepts OTLP/HTTP Protobuf only, with identity or gzip content encoding. `Transfer-Encoding: chunked` is accepted only on this exact route; duplicate or mixed framing is rejected before Hyper normalizes headers.
 - Ingest is local-first. Host, Origin, Fetch Metadata and ingest media type are checked before consuming a body.
 
 Hyper handles HTTP/1.1 framing; PocketTrace checks the original headers first so disallowed framing cannot be normalized into an admissible request ([RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)). Both stages use the same 100-header limit ([Hyper's documented default](https://docs.rs/hyper/1.13.1/hyper/server/conn/http1/struct.Builder.html#method.max_headers)). Responses that can be decided from headers don't wait for the upload ([RFC 9110 §10.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.1)).
@@ -161,7 +162,16 @@ Behaviour worth knowing:
 - Spans whose parent is missing, or that form a cycle (only older databases can hold them), appear under an
   `Unattached` card.
 
-#### Ingest status codes
+#### OTLP/HTTP trace ingest
+
+- Request media type is `application/x-protobuf`; encoded and decoded bodies are each limited to 1 MiB. Gzip output is decoded with a bounded reader.
+- The endpoint stores only trace/span identity, names, parent identity, source timestamps, status, `service.name`, `http.request.method`, `http.response.status_code`, `http.route`, and `error.type`. For older HTTP semantic conventions it also accepts `http.method` and `http.status_code`, normalizing them to the canonical keys; if old and canonical names coexist, the canonical value wins regardless of attribute order. Repeated allowed HTTP attributes with the same name are omitted. The method is retained only as a string up to 200 bytes and the response code only as an integer from 100 through 599. `http.route` is retained only when it is at most 200 bytes, begins with `/`, and contains no query, fragment or whitespace; `error.type` is retained only when it is an ASCII value of at most 200 bytes using alphanumerics or `.`, `_`, `-`, `:` or `/` (including HTTP status strings). Invalid, wrong-typed or oversized optional HTTP attributes are omitted individually without rejecting the span or batch. These values are not sanitized. It does not retain events, links, bodies, headers, exception messages/stack traces, status messages, or other attributes.
+- A request is atomic. Limits are 100 traces, 5,000 spans per request, 5,000 accumulated spans per trace, and depth 128. Equivalent replay is a no-op; changed replay conflicts and invalidates the whole request.
+- Successful requests return an empty `ExportTraceServiceResponse` after commit (or immediately for an empty batch). Recognized endpoint errors return a Protobuf [`google.rpc.Status`](https://github.com/googleapis/googleapis/blob/master/google/rpc/status.proto), as specified by [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp). Data/framing errors use 400, forbidden requests 403, body timeouts 408, excess body 413, unsupported media/encoding 415, temporary SQLite contention 503, and unexpected failures 500.
+- OTLP traces use internal IDs prefixed with `otlp:`. This prefix is not reserved for existing v1 records. OTLP parent links can remain unresolved until a later batch arrives; reads and exports include unresolved spans.
+- Ingest broadcasts live-update events only after a commit that changes stored data. No CORS or gRPC endpoint is provided.
+
+### Ingest status codes
 
 | Status | Meaning | Response body |
 | --- | --- | --- |

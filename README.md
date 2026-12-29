@@ -37,7 +37,9 @@ The current beta has package smoke-test evidence for Debian 12 and Windows Serve
 
 **Your app → a trace file (or SDK) → PocketTrace’s local database → List and Graph views.** A trace is a record of one application run; its spans are the individual steps. PocketTrace validates the data, saves it on this computer, and lets you inspect timing, errors and payloads.
 
-To connect your own app, see the [SDK guide](sdk/README.md). SDK packages are not yet published to language registries; the guide uses source code.
+If your app already uses OpenTelemetry, start PocketTrace with `POCKETTRACE_OTLP=1 pockettrace serve` and point its OTLP/HTTP Protobuf trace exporter at `http://127.0.0.1:4319/v1/traces`. See the [Python and Node.js walkthroughs](examples/otlp/README.md). No Collector or PocketTrace SDK is needed.
+
+For snapshot-based instrumentation, see the [SDK guide](sdk/README.md). SDK packages are not yet published to language registries; the guide uses source code.
 
 ## Keep trace data private
 

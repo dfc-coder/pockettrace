@@ -427,6 +427,196 @@ fn server_keeps_valid_posts_when_invalid_posts_arrive() -> Result<()> {
 }
 
 #[test]
+fn otlp_socket_rejects_ambiguous_framing_and_accepts_chunked() {
+    let db_path = crate::testing::temp_db();
+    let (addr, shutdown, handle) = start_otlp_joinable_server(&db_path);
+    let cases = [
+        (
+            "duplicate content length",
+            "Content-Length: 0\r\nContent-Length: 0\r\n",
+        ),
+        (
+            "content length with transfer encoding",
+            "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
+        ),
+        (
+            "duplicate transfer encoding",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
+        ),
+        (
+            "unsupported transfer encoding",
+            "Transfer-Encoding: gzip\r\n",
+        ),
+    ];
+    for (label, framing) in cases {
+        let request = format!(
+            "POST /v1/traces HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\n{framing}\r\n"
+        );
+        let response = http_request(addr, &request);
+        assert!(
+            response.starts_with("HTTP/1.1 400 Bad Request"),
+            "{label}: {response}"
+        );
+        assert!(
+            response.contains("Content-Type: application/x-protobuf"),
+            "{label}"
+        );
+    }
+
+    let chunked = http_request(
+        addr,
+        &format!(
+            "POST /v1/traces HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+        ),
+    );
+    assert!(chunked.starts_with("HTTP/1.1 200 OK"), "{chunked}");
+    assert!(chunked.contains("Content-Type: application/x-protobuf"));
+
+    let shutdown_response = http_request(
+        addr,
+        &format!("POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n"),
+    );
+    assert!(shutdown_response.starts_with("HTTP/1.1 200 OK"));
+    shutdown.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+    let _ = std::fs::remove_file(db_path);
+}
+
+// Tolerates the server closing early: it may reject on headers and reset unread body bytes.
+fn raw_post(addr: std::net::SocketAddr, head_and_body: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.write_all(head_and_body).ok();
+    stream.shutdown(Shutdown::Write).ok();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).ok();
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+fn otlp_post(addr: std::net::SocketAddr, headers: &str, body: &[u8]) -> String {
+    let head = format!(
+        "POST /v1/traces HTTP/1.1\r\nHost: {addr}\r\n{headers}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    raw_post(addr, &[head.as_bytes(), body].concat())
+}
+
+// Hand-encoded ExportTraceServiceRequest with one span: only the wire format is under test.
+fn otlp_request_bytes() -> Vec<u8> {
+    fn field(tag: u8, wire: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag << 3 | wire];
+        if wire == 2 {
+            assert!(payload.len() < 128);
+            out.push(payload.len() as u8);
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+    let span = [
+        field(1, 2, &[1; 16]),
+        field(2, 2, &[2; 8]),
+        field(5, 2, b"root"),
+        field(7, 1, &1_000_000u64.to_le_bytes()),
+        field(8, 1, &2_000_000u64.to_le_bytes()),
+    ]
+    .concat();
+    let scope = field(2, 2, &span);
+    field(1, 2, &field(2, 2, &scope))
+}
+
+#[test]
+fn otlp_socket_enforces_admission_and_stores_batches_once() -> Result<()> {
+    // Opt-in is off by default.
+    let (addr, _) = start_test_server();
+    let disabled = otlp_post(addr, "Content-Type: application/x-protobuf\r\n", b"");
+    assert!(disabled.starts_with("HTTP/1.1 404 Not Found"), "{disabled}");
+
+    let db_path = crate::testing::temp_db();
+    SqliteStore::open_or_create(&db_path)?;
+    let (addr, shutdown, handle) = start_otlp_joinable_server(&db_path);
+    let proto = "Content-Type: application/x-protobuf\r\n";
+    let body = otlp_request_bytes();
+    let rejected = [
+        (
+            "wrong content type",
+            "Content-Type: application/json\r\n".to_owned(),
+            Vec::new(),
+            "415",
+        ),
+        (
+            "unsupported encoding",
+            format!("{proto}Content-Encoding: br\r\n"),
+            Vec::new(),
+            "415",
+        ),
+        (
+            "foreign origin",
+            format!("{proto}Origin: http://evil.test\r\n"),
+            Vec::new(),
+            "403",
+        ),
+        ("malformed protobuf", proto.to_owned(), vec![0xff; 8], "400"),
+        (
+            "invalid gzip",
+            format!("{proto}Content-Encoding: gzip\r\n"),
+            body.clone(),
+            "400",
+        ),
+    ];
+    for (label, headers, payload, status) in rejected {
+        let response = otlp_post(addr, &headers, &payload);
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{label}: {response}"
+        );
+        assert!(
+            response.contains("Content-Type: application/x-protobuf"),
+            "{label}"
+        );
+    }
+    let oversized = http_request(
+        addr,
+        &format!(
+            "POST /v1/traces HTTP/1.1\r\nHost: {addr}\r\n{proto}Content-Length: {}\r\n\r\n",
+            config::MAX_BODY_BYTES + 1
+        ),
+    );
+    assert!(oversized.starts_with("HTTP/1.1 413 "), "{oversized}");
+    assert!(oversized.contains("Content-Type: application/x-protobuf"));
+    assert_eq!(count_rows(&db_path, "traces")?, 0);
+
+    let accepted = otlp_post(addr, proto, &body);
+    assert!(accepted.starts_with("HTTP/1.1 200 OK"), "{accepted}");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&body)?;
+    let replay = otlp_post(
+        addr,
+        &format!("{proto}Content-Encoding: gzip\r\n"),
+        &gzip.finish()?,
+    );
+    assert!(replay.starts_with("HTTP/1.1 200 OK"), "{replay}");
+    assert_eq!(count_rows(&db_path, "traces")?, 1);
+    assert_eq!(count_rows(&db_path, "spans")?, 1);
+
+    // Chunked bodies stay confined to the OTLP route.
+    let chunked = raw_post(
+        addr,
+        format!(
+            "POST /api/snapshots HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(chunked.starts_with("HTTP/1.1 400 Bad Request"), "{chunked}");
+
+    http_request(
+        addr,
+        &format!("POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n"),
+    );
+    shutdown.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn security_controls_return_controlled_responses() {
     let (addr, _) = start_test_server();
     assert!(http_request(addr, "POST /api/snapshots HTTP/1.1\r\nHost: 127.0.0.1:4319\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n").starts_with("HTTP/1.1 413 Payload Too Large"));
@@ -625,6 +815,24 @@ fn index_page_has_local_reactive_asset_and_partial() {
     assert!(partial.contains("trace-row-item status-ok"));
     assert!(partial.contains("/traces/trace_1/graph"));
     assert!(!partial.contains("<form"));
+}
+
+fn start_otlp_joinable_server(
+    db_path: &std::path::Path,
+) -> (
+    std::net::SocketAddr,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let thread_shutdown = Arc::clone(&shutdown);
+    let path = db_path.to_path_buf();
+    let handle = std::thread::spawn(move || {
+        worker_pool::run_server_with_otlp(listener, path, thread_shutdown, true).unwrap();
+    });
+    (addr, shutdown, handle)
 }
 
 fn start_joinable_server(

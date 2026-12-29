@@ -94,7 +94,7 @@ impl SqliteStore {
         // order). Add an explicit start/seq field if non-SDK producers or appending spans to
         // an existing trace become supported.
         let mut stmt = self.db.prepare(
-            "SELECT id, trace_id, parent_span_id, name, duration_ms, status, input, output, attributes, error FROM spans WHERE trace_id = ?1 ORDER BY rowid",
+            "SELECT id, trace_id, COALESCE(logical_parent_span_id, parent_span_id), name, duration_ms, status, input, output, attributes, error FROM spans WHERE trace_id = ?1 ORDER BY rowid",
         )?;
         let spans = stmt
             .query_map(params![trace_id], |row| {

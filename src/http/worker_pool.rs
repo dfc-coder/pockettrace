@@ -40,12 +40,23 @@ const ACTIVE: usize = 8;
 const ADMITTED: usize = 64;
 type ResponseBody = BoxBody<Bytes, std::convert::Infallible>;
 
+#[allow(dead_code)]
 pub fn run_server(
     listener: TcpListener,
     db_path: PathBuf,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
+    run_server_with_otlp(listener, db_path, shutdown, false)
+}
+
+pub fn run_server_with_otlp(
+    listener: TcpListener,
+    db_path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    otlp_enabled: bool,
+) -> Result<()> {
     let address = listener.local_addr()?;
+    let otlp_enabled = otlp_enabled && address.ip().is_loopback();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -72,8 +83,15 @@ pub fn run_server(
                 let Ok(_active) = active.acquire_owned().await else {
                     return;
                 };
-                if let Err(error) =
-                    serve_socket(stream, db_path, address, shutdown, accepted_at).await
+                if let Err(error) = serve_socket(
+                    stream,
+                    db_path,
+                    address,
+                    shutdown,
+                    accepted_at,
+                    otlp_enabled,
+                )
+                .await
                 {
                     eprintln!("request failed: {error:#}");
                 }
@@ -99,29 +117,49 @@ async fn serve_socket(
     address: SocketAddr,
     shutdown: Arc<AtomicBool>,
     accepted: Instant,
+    otlp_enabled: bool,
 ) -> Result<()> {
     let (read, write) = tokio::io::split(stream);
     let write = WriteTimeout::new(write, crate::config::HTTP_TIMEOUT);
     let mut read = BufReader::new(read);
-    let head = match request::preflight(&mut read, accepted).await {
+    let head = match request::preflight(&mut read, accepted, otlp_enabled).await {
         Ok(head) => head,
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
         Err(error) => {
             let mut write = write;
-            let (status, body) = match error.kind() {
-                std::io::ErrorKind::InvalidData => ("400 Bad Request", "bad request\n"),
-                std::io::ErrorKind::FileTooLarge => {
-                    ("413 Payload Too Large", "payload too large\n")
-                }
-                _ => ("408 Request Timeout", "request timed out\n"),
+            let _ = if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<request::OtlpHeaderError>())
+            {
+                let (status, code) = if error.kind() == std::io::ErrorKind::FileTooLarge {
+                    ("413 Payload Too Large", 8)
+                } else {
+                    ("400 Bad Request", 3)
+                };
+                let body = crate::otlp::error_body(code);
+                write
+                    .write_all(&raw_response(
+                        status,
+                        crate::config::OTLP_CONTENT_TYPE,
+                        &body,
+                    ))
+                    .await
+            } else {
+                let (status, body) = match error.kind() {
+                    std::io::ErrorKind::InvalidData => ("400 Bad Request", "bad request\n"),
+                    std::io::ErrorKind::FileTooLarge => {
+                        ("413 Payload Too Large", "payload too large\n")
+                    }
+                    _ => ("408 Request Timeout", "request timed out\n"),
+                };
+                write
+                    .write_all(&raw_response(
+                        status,
+                        "text/plain; charset=utf-8",
+                        body.as_bytes(),
+                    ))
+                    .await
             };
-            let _ = write
-                .write_all(&raw_response(
-                    status,
-                    "text/plain; charset=utf-8",
-                    body.as_bytes(),
-                ))
-                .await;
             return Ok(());
         }
     };
@@ -149,13 +187,23 @@ async fn serve_socket(
                 let request_shutdown = request_shutdown.clone();
                 async move {
                     let (parts, incoming) = request.into_parts();
+                    let otlp = otlp_enabled
+                        && parts.method == hyper::Method::POST
+                        && parts
+                            .uri
+                            .path_and_query()
+                            .is_some_and(|path| path.as_str() == crate::config::OTLP_TRACES_PATH);
                     let Ok(mut request) = request::from_hyper(parts) else {
-                        return Ok::<_, std::convert::Infallible>(make_response(error_dispatch(
-                            "400 Bad Request",
-                            "bad request\n",
-                        )));
+                        let response = if otlp {
+                            router::otlp_error("400 Bad Request", 3)
+                        } else {
+                            error_dispatch("400 Bad Request", "bad request\n")
+                        };
+                        return Ok::<_, std::convert::Infallible>(make_response(response));
                     };
-                    if let Some(rejection) = router::reject_request_headers(&request, address) {
+                    if let Some(rejection) =
+                        router::reject_request_headers(&request, address, otlp_enabled)
+                    {
                         return Ok(make_response(rejection));
                     }
                     request.body = match request::read_body(
@@ -166,25 +214,32 @@ async fn serve_socket(
                     {
                         Ok(body) => body,
                         Err("payload too large") => {
-                            return Ok::<_, std::convert::Infallible>(make_response(
-                                error_dispatch("413 Payload Too Large", "payload too large\n"),
-                            ));
+                            let response = if otlp {
+                                router::otlp_error("413 Payload Too Large", 8)
+                            } else {
+                                error_dispatch("413 Payload Too Large", "payload too large\n")
+                            };
+                            return Ok::<_, std::convert::Infallible>(make_response(response));
                         }
                         Err("request timed out") => {
-                            return Ok(make_response(error_dispatch(
-                                "408 Request Timeout",
-                                "request timed out\n",
-                            )));
+                            let response = if otlp {
+                                router::otlp_error("408 Request Timeout", 4)
+                            } else {
+                                error_dispatch("408 Request Timeout", "request timed out\n")
+                            };
+                            return Ok(make_response(response));
                         }
                         Err(_) => {
-                            return Ok(make_response(error_dispatch(
-                                "400 Bad Request",
-                                "bad request\n",
-                            )));
+                            let response = if otlp {
+                                router::otlp_error("400 Bad Request", 3)
+                            } else {
+                                error_dispatch("400 Bad Request", "bad request\n")
+                            };
+                            return Ok(make_response(response));
                         }
                     };
                     let dispatch = tokio::task::spawn_blocking(move || {
-                        router::dispatch_request(request, &db_path)
+                        router::dispatch_request(request, &db_path, otlp_enabled)
                     })
                     .await
                     .unwrap_or_else(|error| {
@@ -297,6 +352,7 @@ fn error_dispatch(status: &'static str, body: &'static str) -> DispatchResponse 
         status,
         content_type: "text/plain; charset=utf-8",
         body: body.into(),
+        raw_body: None,
         shutdown: false,
         events: None,
     }
@@ -319,7 +375,14 @@ fn make_response(dispatch: DispatchResponse) -> Response<ResponseBody> {
         });
         Response::new(StreamBody::new(stream).boxed())
     } else {
-        Response::new(Full::new(Bytes::from(dispatch.body)).boxed())
+        Response::new(
+            Full::new(Bytes::from(
+                dispatch
+                    .raw_body
+                    .unwrap_or_else(|| dispatch.body.into_bytes()),
+            ))
+            .boxed(),
+        )
     };
     *response.status_mut() = dispatch
         .status

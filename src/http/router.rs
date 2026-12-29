@@ -4,8 +4,10 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::{
+    config,
     domain::{Snapshot, validate_snapshot},
-    storage::{ConflictError, SqliteStore, TraceFilter},
+    otlp::{self, DecodeError},
+    storage::{ConflictError, InvalidOtlpBatch, SqliteStore, TraceFilter},
 };
 
 use super::{events, request::HttpRequest, ui};
@@ -16,8 +18,71 @@ pub(crate) struct DispatchResponse {
     pub status: &'static str,
     pub content_type: &'static str,
     pub body: String,
+    pub raw_body: Option<Vec<u8>>,
     pub shutdown: bool,
     pub events: Option<events::Subscription>,
+}
+
+fn otlp_bytes(status: &'static str, code: i32) -> DispatchResponse {
+    use prost::Message;
+    let encoded = if code == 0 {
+        otlp::ExportTraceServiceResponse::default().encode_to_vec()
+    } else {
+        otlp::error_body(code)
+    };
+    DispatchResponse {
+        status,
+        content_type: config::OTLP_CONTENT_TYPE,
+        body: String::new(),
+        raw_body: Some(encoded),
+        shutdown: false,
+        events: None,
+    }
+}
+
+pub(crate) fn otlp_error(status: &'static str, code: i32) -> DispatchResponse {
+    otlp_bytes(status, code)
+}
+
+fn dispatch_otlp(request: HttpRequest, db_path: &Path) -> DispatchResponse {
+    let encoding = request.header("content-encoding").unwrap_or("identity");
+    let spans = match otlp::decode_body(&request.body, encoding.eq_ignore_ascii_case("gzip")) {
+        Ok(spans) => spans,
+        Err(DecodeError::TooLarge) => return otlp_error("413 Payload Too Large", 8),
+        Err(DecodeError::Invalid(_)) => return otlp_error("400 Bad Request", 3),
+    };
+    if spans.is_empty() {
+        return otlp_bytes("200 OK", 0);
+    }
+    let mut store = match SqliteStore::open(db_path) {
+        Ok(store) => store,
+        Err(error) => return otlp_storage_error(&error),
+    };
+    match store.import_otlp_spans(&spans) {
+        Ok(changed) => {
+            if changed {
+                events::broadcast_trace_update();
+            }
+            otlp_bytes("200 OK", 0)
+        }
+        Err(error) => otlp_storage_error(&error),
+    }
+}
+
+fn otlp_storage_error(error: &anyhow::Error) -> DispatchResponse {
+    if error.is::<InvalidOtlpBatch>() {
+        return otlp_error("400 Bad Request", 3);
+    }
+    let code = error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    if matches!(
+        code,
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        return otlp_error("503 Service Unavailable", 14);
+    }
+    otlp_error("500 Internal Server Error", 13)
 }
 
 fn response(
@@ -29,6 +94,7 @@ fn response(
         status,
         content_type,
         body: body.into(),
+        raw_body: None,
         shutdown: false,
         events: None,
     }
@@ -37,9 +103,16 @@ fn response(
 pub(crate) fn reject_request_headers(
     request: &HttpRequest,
     bind_address: SocketAddr,
+    otlp_enabled: bool,
 ) -> Option<DispatchResponse> {
     let (path, _) = split_path_query(&request.path);
-    let forbidden = || response("403 Forbidden", "text/plain; charset=utf-8", "forbidden\n");
+    let forbidden = || {
+        if otlp_enabled && request.method == "POST" && request.path == config::OTLP_TRACES_PATH {
+            otlp_error("403 Forbidden", 7)
+        } else {
+            response("403 Forbidden", "text/plain; charset=utf-8", "forbidden\n")
+        }
+    };
     if request
         .header("host")
         .is_some_and(|host| !host_allowed(host, bind_address))
@@ -61,6 +134,24 @@ pub(crate) fn reject_request_headers(
         eprintln!("security rejection: cross-site request");
         return Some(forbidden());
     }
+    if request.method == "POST" && request.path == config::OTLP_TRACES_PATH && !otlp_enabled {
+        return Some(response(
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "not found\n",
+        ));
+    }
+    if request.method == "POST" && request.path == config::OTLP_TRACES_PATH {
+        let content_type = request.header("content-type");
+        if !content_type.is_some_and(|value| value.eq_ignore_ascii_case(config::OTLP_CONTENT_TYPE))
+        {
+            return Some(otlp_error("415 Unsupported Media Type", 12));
+        }
+        let encoding = request.header("content-encoding").unwrap_or("identity");
+        if !encoding.eq_ignore_ascii_case("identity") && !encoding.eq_ignore_ascii_case("gzip") {
+            return Some(otlp_error("415 Unsupported Media Type", 12));
+        }
+    }
     if request.method == "POST" && path == "/api/snapshots" {
         let content_type = request.header("content-type").map(str::to_ascii_lowercase);
         if !matches!(
@@ -78,8 +169,18 @@ pub(crate) fn reject_request_headers(
     None
 }
 
-pub(crate) fn dispatch_request(request: HttpRequest, db_path: &Path) -> DispatchResponse {
+pub(crate) fn dispatch_request(
+    request: HttpRequest,
+    db_path: &Path,
+    otlp_enabled: bool,
+) -> DispatchResponse {
     let (path, _) = split_path_query(&request.path);
+    if request.method == "POST" && request.path == config::OTLP_TRACES_PATH {
+        if !otlp_enabled {
+            return response("404 Not Found", "text/plain; charset=utf-8", "not found\n");
+        }
+        return dispatch_otlp(request, db_path);
+    }
     if request.method == "POST" && path == "/api/shutdown" {
         let mut result = response("200 OK", "text/plain; charset=utf-8", "shutting down\n");
         result.shutdown = true;
@@ -378,7 +479,8 @@ fn hex_digit(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{host_allowed, origin_allowed, url_decode};
+    use super::{dispatch_request, host_allowed, origin_allowed, url_decode};
+    use crate::http::request::HttpRequest;
 
     #[test]
     fn configured_loopback_host_and_origin_are_allowed() {
@@ -406,6 +508,33 @@ mod tests {
         assert!(!host_allowed("127.0.0.1:4319", address));
         assert!(!origin_allowed("http://192.0.2.10:4320", address));
         assert!(!origin_allowed("http://localhost:4319", address));
+    }
+
+    #[test]
+    fn otlp_endpoint_opt_in_returns_protobuf_status_and_empty_success() {
+        let path = crate::testing::temp_db();
+        let request = HttpRequest {
+            method: "POST".into(),
+            path: "/v1/traces".into(),
+            headers: vec![("content-type".into(), "application/x-protobuf".into())],
+            body: vec![],
+        };
+        let disabled = dispatch_request(request, &path, false);
+        assert_eq!(disabled.status, "404 Not Found");
+        let enabled = dispatch_request(
+            HttpRequest {
+                method: "POST".into(),
+                path: "/v1/traces".into(),
+                headers: vec![("content-type".into(), "application/x-protobuf".into())],
+                body: vec![],
+            },
+            &path,
+            true,
+        );
+        assert_eq!(enabled.status, "200 OK");
+        assert_eq!(enabled.content_type, "application/x-protobuf");
+        assert_eq!(enabled.raw_body.unwrap(), Vec::<u8>::new());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

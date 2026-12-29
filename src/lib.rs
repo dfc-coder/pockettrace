@@ -4,6 +4,7 @@ pub mod diff;
 pub mod domain;
 pub mod export;
 pub mod http;
+mod otlp;
 mod render;
 pub mod storage;
 

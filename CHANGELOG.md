@@ -4,6 +4,11 @@
 
 ### Added
 
+- Add opt-in local OTLP/HTTP Protobuf trace ingest at `POST /v1/traces` (`POCKETTRACE_OTLP=1`, loopback only,
+  gzip accepted). Spans are stored incrementally and idempotently and appear in the existing list and graph views;
+  only IDs, names, times, status, `service.name`, HTTP method/route/status code and `error.type` are kept, never
+  exception messages or other attributes. Python and Node.js walkthroughs are in `examples/otlp/`. No Collector or
+  PocketTrace SDK is needed.
 - Add `pockettrace diff` for deterministic behavioral comparison of stored traces, with bounded results, partial secret redaction, text output, and JSON output.
 - Add Python 3.12+ function capture through `python -m pockettrace_capture` or `capture()`, with bounded spans, source-side redaction, and offline snapshot output.
 - Add a graph view of a trace at `/traces/<id>/graph`, reached from a new `List | Graph` switch: cards and
@@ -12,6 +17,10 @@
   API or CSP change.
 - Add an optional dark theme that follows the system preference until a local choice is saved, across trace list,
   detail and graph views.
+
+### Changed
+
+- The HTTP server now runs on Hyper and Tokio. Request limits, strict header checks and the CSP are unchanged.
 
 ### Security
 
