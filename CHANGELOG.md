@@ -4,7 +4,7 @@
 
 ### Added
 
-- Add opt-in Python line capture with bounded per-call paths, source redaction, graph-panel execution views, and source-free Markdown exports.
+- Add opt-in Python line capture with bounded per-call paths, source redaction, graph-panel execution views, and source-free Markdown exports. The `pt.lines`/`pt.src` data is a language-neutral contract (`docs/CONTRACTS.md`, "Execution capture conventions v1"); Python is its first adapter.
 - Add opt-in local OTLP/HTTP Protobuf trace ingest at `POST /v1/traces` (`POCKETTRACE_OTLP=1`, loopback only,
   gzip accepted). Spans are stored incrementally and idempotently and appear in the existing list and graph views;
   only IDs, names, times, status, `service.name`, HTTP method/route/status code and `error.type` are kept, never
