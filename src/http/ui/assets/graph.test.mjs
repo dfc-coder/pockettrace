@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTree, layout, failureOrigins, failurePaths, initialExpansion, expand,
-  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes, depthsOf, layoutBounds,
+  nextFailure, keyboardTarget, clampZoom, zoomAroundPoint, fitZoom, durationShare, visibleNodes, depthsOf, layoutBounds, executedRows,
 } from './graph.js';
 
 const span = (name, parent = null, state = 'ok', orphan = false) => ({ name, parent, state, orphan });
@@ -245,4 +245,28 @@ test('depthsOf gives every card its level, including children stored before pare
   assert.equal(l[2], 2); // orphan
   assert.equal(l[3], 3); // its child
   assert.equal(l[4], 2); // head of the cycle
+});
+
+
+test('executedRows marks executed and executable idle rows, not else rows', () => {
+  assert.deepEqual(executedRows({ hits: { '10': 2 }, path: [10] }, { text: 'if x:\n    yes\nelse:\n    no', exec: [0, 1, 3] }, 10), [
+    { line: 10, text: 'if x:', hits: 2, state: 'ran' },
+    { line: 11, text: '    yes', hits: 0, state: 'idle' },
+    { line: 12, text: 'else:', hits: 0, state: 'none' },
+    { line: 13, text: '    no', hits: 0, state: 'idle' },
+  ]);
+});
+
+test('executedRows handles absent source and hostile malformed data within row cap', () => {
+  assert.deepEqual(executedRows({ hits: { '22': 3, bad: 4, '10000001': 1, '23': -1 } }, null, 22), []);
+  const rows = executedRows({ hits: { '1': 2, bad: 9, '10000001': 1, '2': -1 } }, { text: '<script>\n'.repeat(100000), exec: Array.from({ length: 2500 }, (_, i) => i) }, 1);
+  assert.equal(rows.length, 2000);
+  assert.equal(rows[0].text, '<script>');
+  assert.equal(rows[0].state, 'ran');
+});
+
+test('executedRows uses each span first line for shared source', () => {
+  const src = { text: 'one\ntwo', exec: [0, 1] };
+  assert.equal(executedRows({ hits: { '40': 1 } }, src, 40)[0].line, 40);
+  assert.equal(executedRows({ hits: { '80': 1 } }, src, 80)[0].line, 80);
 });

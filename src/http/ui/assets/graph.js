@@ -311,6 +311,29 @@ export function fitZoom(bounds, viewport, margin = 20) {
   return Math.min(1, (viewport.width - margin * 2) / bounds.width, (viewport.height - margin * 2) / bounds.height);
 }
 
+export function executedRows(lines, src, firstLine) {
+  if (!lines || typeof lines !== 'object' || Array.isArray(lines)) return [];
+  if (!Number.isSafeInteger(firstLine) || firstLine < 1 || firstLine > 10000000) return [];
+  const start = firstLine;
+  if (!src || typeof src !== 'object' || Array.isArray(src) || typeof src.text !== 'string' || !Array.isArray(src.exec)) return [];
+  const text = src.text.slice(0, 100 * 1024);
+  const source = src.exec.slice(0, 2000);
+  const rows = text.split('\n').slice(0, Math.min(2000, 10000000 - start + 1));
+  const hits = new Map();
+  if (lines.hits && typeof lines.hits === 'object' && !Array.isArray(lines.hits)) {
+    for (const [key, count] of Object.entries(lines.hits).slice(0, 10000)) {
+      const number = Number(key);
+      if (/^[1-9][0-9]*$/.test(key) && Number.isSafeInteger(number) && number <= 10000000 && Number.isSafeInteger(count) && count >= 1) hits.set(number, count);
+    }
+  }
+  const executable = new Set(source.filter(value => Number.isSafeInteger(value) && value >= 0 && value < 10000000));
+  return rows.map((row, index) => {
+    const line = start + index;
+    const count = hits.get(line) ?? 0;
+    return { line, text: row, hits: count, state: count ? 'ran' : executable.has(index) ? 'idle' : 'none' };
+  });
+}
+
 export function durationShare(duration, traceDuration) {
   if (!traceDuration) return null;
   return Math.min(100, Math.max(0, duration / traceDuration * 100));
@@ -664,7 +687,36 @@ function mountGraph(data, root) {
       pre.setAttribute('aria-label', label);
       region.append(pre);
     }
-    if (!any) region.append(h('p', 'graph-detail-empty', 'No payload was recorded.'));
+    const pt = node.attributes?.pt;
+    if (pt?.lines && typeof pt.lines === 'object') {
+      region.append(h('h3', '', 'Executed code'));
+      const src = nodes[0].attributes?.pt?.src?.[pt.fp];
+      const rows = executedRows(pt.lines, src, pt.line);
+      if (!src || typeof src.text !== 'string' || !Array.isArray(src.exec)) {
+        region.append(h('p', 'graph-detail-empty', 'Source not stored.'));
+        const list = h('pre', 'graph-executed-numbers');
+        const hits = pt.lines.hits && typeof pt.lines.hits === 'object' ? pt.lines.hits : {};
+        list.textContent = Object.entries(hits).slice(0, 2000).filter(([line, count]) => /^[1-9][0-9]*$/.test(line) && Number.isSafeInteger(Number(line)) && Number(line) <= 10000000 && Number.isSafeInteger(count) && count >= 1).map(([line, count]) => `${line}: ${count}×`).join('\n');
+        region.append(list);
+      } else if (!Number.isSafeInteger(pt.line) || pt.line < 1 || pt.line > 10000000) {
+        region.append(h('p', 'graph-detail-empty', 'Source line unavailable.'));
+        const list = h('pre', 'graph-executed-numbers');
+        const hits = pt.lines.hits && typeof pt.lines.hits === 'object' ? pt.lines.hits : {};
+        list.textContent = Object.entries(hits).slice(0, 2000).filter(([line, count]) => /^[1-9][0-9]*$/.test(line) && Number.isSafeInteger(Number(line)) && Number(line) <= 10000000 && Number.isSafeInteger(count) && count >= 1).map(([line, count]) => `${line}: ${count}×`).join('\n');
+        region.append(list);
+      } else {
+        if (typeof src.file === 'string') region.append(h('p', 'graph-detail-empty', src.file));
+        const code = h('pre', 'graph-executed-code');
+        for (const row of rows) {
+          const line = h('span', `graph-executed-row ${row.state}`, `${row.line}  ${row.state === 'ran' ? `▶ ${row.hits}×` : row.state === 'idle' ? '·' : ' '}  ${row.text}`);
+          code.append(line);
+        }
+        region.append(code);
+      }
+      if (Number.isSafeInteger(pt.lines.more) && pt.lines.more > 0) region.append(h('p', 'graph-detail-empty', `Path cut; ${pt.lines.more} path entries omitted.`));
+      if (pt.lines.cut === true) region.append(h('p', 'graph-detail-empty', 'Path cut; counts may be incomplete.'));
+    }
+    if (!any && !pt?.lines) region.append(h('p', 'graph-detail-empty', 'No payload was recorded.'));
     region.addEventListener('wheel', event => {
       if (!event.ctrlKey && !event.metaKey) event.stopPropagation();
     }, { passive: true });

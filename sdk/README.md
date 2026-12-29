@@ -26,7 +26,7 @@ export the execution tree; the full span payload is shown in the inspector.
 Python's explicit SDK works on Python 3.11+, but automatic function capture requires Python 3.12+ (`sys.monitoring`). Install this checkout, then run an unmodified script or wrap a known entry point:
 
 ```sh
-python -m pockettrace_capture --out run.json app.py
+python -m pockettrace_capture --lines --out run.json app.py
 pockettrace validate run.json
 pockettrace ingest run.json
 ```
@@ -37,7 +37,7 @@ with capture("checkout", app="shop", out="run.json"):
     checkout()
 ```
 
-Capture records function arguments and returns, which may contain secrets. Name and credential-pattern redaction is partial; positional `*args` and innocent-looking values may still expose secrets. Use `--no-values` to capture structure and timing only, and review snapshots before sharing.
+Capture records function arguments and returns, which may contain secrets. Name and credential-pattern redaction is partial; positional `*args` and innocent-looking values may still expose secrets. Use `--no-values` to capture structure and timing only. `--lines` also sends selected function source out of the process; source redaction is partial. Use `--no-source` to keep line paths without source; the runner warns if `--no-source` appears without `--lines`. `capture(..., lines=True, source=False, max_line_events=100_000)` exposes the same controls in Python; `max_line_events` accepts a non-negative integer. Review snapshots before sharing.
 
 ## Use a local checkout from another project
 
