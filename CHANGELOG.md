@@ -4,6 +4,7 @@
 
 ### Added
 
+- Add line divergence to `pockettrace diff`: for aligned calls with the same `pt.fp` and line data on both sides, the diff reports the first line where the executed paths split (`lines`, with offsets from `pt.line`), the outermost such call (`first_path_split`), and calls whose paths cannot be compared (`lines_not_comparable`). `--source` adds the row text from `pt.src` on request. Output for traces without line data is unchanged. See `docs/CONTRACTS.md`, "Behavioral diff v1".
 - Add opt-in Python line capture with bounded per-call paths, source redaction, graph-panel execution views, and source-free Markdown exports. The `pt.lines`/`pt.src` data is a language-neutral contract (`docs/CONTRACTS.md`, "Execution capture conventions v1"); Python is its first adapter.
 - Add opt-in local OTLP/HTTP Protobuf trace ingest at `POST /v1/traces` (`POCKETTRACE_OTLP=1`, loopback only,
   gzip accepted). Spans are stored incrementally and idempotently and appear in the existing list and graph views;
@@ -21,6 +22,7 @@
 
 ### Changed
 
+- `pockettrace diff`: `summary.changed` also counts calls whose only difference is their executed line path, when both traces carry line data.
 - The HTTP server now runs on Hyper and Tokio. Request limits, strict header checks and the CSP are unchanged.
 
 ### Security

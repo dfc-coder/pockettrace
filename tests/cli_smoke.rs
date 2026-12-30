@@ -165,19 +165,27 @@ fn pockettrace_diff_json_reports_nested_first_divergence() {
     let bin = env!("CARGO_BIN_EXE_pockettrace");
     let cwd = temp_dir();
     let db = db_path(&cwd);
-    let make = |trace_id: &str, amount: i64| {
+    let source = "def calculate_discount(amount):\n    limit = amount\n    limit = limit // 100\n    return limit\n";
+    let make = |trace_id: &str, amount: i64, path: &[i64]| {
+        let hits: serde_json::Map<String, serde_json::Value> = path
+            .iter()
+            .map(|line| (line.to_string(), serde_json::json!(1)))
+            .collect();
         serde_json::json!({
             "schema_version": 1,
-            "traces": [{"id":trace_id,"app":"shop","name":"checkout","duration_ms":1,"status":"ok"}],
+            "traces": [{"id":trace_id,"app":"shop","name":"checkout","duration_ms":1,"status":"ok","attributes":{"pt":{"src":{"fp-discount":{"file":"shop.py","line":10,"text":source,"exec":[]}}}}}],
             "spans": [
                 {"id":format!("{trace_id}-root"),"trace_id":trace_id,"parent_span_id":null,"name":"checkout","duration_ms":1,"status":"ok"},
-                {"id":format!("{trace_id}-child"),"trace_id":trace_id,"parent_span_id":format!("{trace_id}-root"),"name":"calculate_discount","duration_ms":1,"status":"ok","output":{"amount":amount},"attributes":{"pt":{"fn":"calculate_discount"}}}
+                {"id":format!("{trace_id}-child"),"trace_id":trace_id,"parent_span_id":format!("{trace_id}-root"),"name":"calculate_discount","duration_ms":1,"status":"ok","output":{"amount":amount},"attributes":{"pt":{"fn":"calculate_discount","fp":"fp-discount","line":10,"lines":{"path":path,"hits":hits}}}}
             ]
         })
     };
-    for (id, amount) in [("base", 10), ("candidate", 15)] {
+    for (id, amount, path) in [
+        ("base", 10, &[11, 13][..]),
+        ("candidate", 15, &[11, 12, 13][..]),
+    ] {
         let file = cwd.join(format!("{id}.json"));
-        fs::write(&file, make(id, amount).to_string()).unwrap();
+        fs::write(&file, make(id, amount, path).to_string()).unwrap();
         run(
             bin,
             &cwd,
@@ -207,6 +215,32 @@ fn pockettrace_diff_json_reports_nested_first_divergence() {
             .as_str()
             .unwrap();
     assert_eq!(first, "calculate_discount");
+    let split = result["first_path_split"].as_u64().unwrap() as usize;
+    assert_eq!(result["entries"][split]["function"], "calculate_discount");
+    assert_eq!(result["entries"][split]["lines"]["kind"], "path");
+    assert_eq!(result["entries"][split]["lines"]["step"], 1);
+    assert_eq!(result["entries"][split]["lines"]["baseline"]["offset"], 3);
+    assert_eq!(result["entries"][split]["lines"]["candidate"]["offset"], 2);
+    let diff_text = |extra: &[&str]| {
+        let mut args = vec![
+            "--db-path",
+            db.to_str().unwrap(),
+            "diff",
+            "base",
+            "candidate",
+        ];
+        args.extend_from_slice(extra);
+        run(bin, &cwd, &args)
+    };
+    let plain = diff_text(&[]);
+    assert!(plain.contains(
+        "lines: split after line 11 (+1): baseline ran line 13 (+3), candidate ran line 12 (+2)"
+    ));
+    assert!(plain.contains("outermost path split: calculate_discount"));
+    assert!(!plain.contains("limit = limit // 100"));
+    let with_source = diff_text(&["--source"]);
+    assert!(with_source.contains("    baseline: return limit\n"));
+    assert!(with_source.contains("    candidate: limit = limit // 100\n"));
     fs::remove_dir_all(cwd).unwrap();
 }
 
