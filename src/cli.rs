@@ -125,10 +125,12 @@ fn diff_command(mut args: impl Iterator<Item = String>, db_path: &Path) -> Resul
         bail!("usage: pockettrace help");
     };
     let mut json = false;
+    let mut source = false;
     let mut ignore_keys = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" if !json => json = true,
+            "--source" if !source => source = true,
             "--ignore" => {
                 let Some(key) = args.next() else {
                     bail!("usage: pockettrace help");
@@ -148,7 +150,14 @@ fn diff_command(mut args: impl Iterator<Item = String>, db_path: &Path) -> Resul
             crate::render::single_line(&candidate)
         )
     })?;
-    let diff = crate::diff::diff_traces(&left, &right, &crate::diff::Options { ignore_keys });
+    let diff = crate::diff::diff_traces(
+        &left,
+        &right,
+        &crate::diff::Options {
+            ignore_keys,
+            source,
+        },
+    );
     if json {
         let text = serde_json::to_string(&diff)?;
         println!("{}", crate::render::escape_json_invisible(&text));
@@ -188,7 +197,7 @@ fn parse_global_flags(
 }
 
 pub fn usage_text() -> String {
-    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|diff <base> <cand> [--json] [--ignore <key>]...|tree <trace-id>|ingest <file>|validate <file>|delete <trace-id>|delete --all]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  diff      compare behavior in two stored traces\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n  delete    delete one trace or explicitly delete all data\n\nDeletion does not remove copies in exports, backups, filesystem copies or snapshots, and is not a forensic guarantee.\n"
+    "usage: pockettrace [--db-path <file>] [--version] [serve|help|list|search <query>|export <trace-id>|diff <base> <cand> [--json] [--source] [--ignore <key>]...|tree <trace-id>|ingest <file>|validate <file>|delete <trace-id>|delete --all]\n\ncommands:\n  serve     start the local HTTP viewer\n  help      print this help text\n  list      list traces from the local database\n  search    search traces by text\n  export    export one trace as Markdown\n  diff      compare behavior in two stored traces\n  tree      print one trace execution tree\n  ingest    ingest a snapshot JSON file\n  validate  parse and validate one snapshot JSON file\n  delete    delete one trace or explicitly delete all data\n\nDeletion does not remove copies in exports, backups, filesystem copies or snapshots, and is not a forensic guarantee.\n"
         .to_string()
 }
 

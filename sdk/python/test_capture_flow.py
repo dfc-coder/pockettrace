@@ -101,6 +101,50 @@ main()
             self.assertIn("failed", exported)
             self.assertNotIn("private detail", exported)
 
+    def test_golden_line_divergence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "credit.py"
+            source.write_text("""def normalize_credit(limit, unit):
+    if unit == "cents":
+        limit = limit // 100
+    return limit
+
+def open_account(limit, unit):
+    credit = normalize_credit(limit, unit)
+    return {"credit": credit}
+""")
+            namespace = {"__name__": "__main__"}
+            exec(compile(source.read_text(), str(source), "exec"), namespace)
+            db = root / "pockettrace.db"
+            trace_ids = {}
+            for unit in ("units", "cents"):
+                snapshot = root / f"{unit}.json"
+                with capture(unit, root=directory, lines=True, out=snapshot):
+                    namespace["open_account"](5000, unit)
+                subprocess.run([BIN, "--db-path", str(db), "ingest", str(snapshot)],
+                               check=True, capture_output=True, text=True)
+                trace_ids[unit] = json.loads(snapshot.read_bytes())["traces"][0]["id"]
+            command = [BIN, "--db-path", str(db), "diff", trace_ids["units"], trace_ids["cents"]]
+            result = json.loads(subprocess.run(command + ["--json"], check=True,
+                                               capture_output=True, text=True).stdout)
+            first = result["entries"][result["first_divergence"]]["function"]
+            self.assertTrue(first.endswith("open_account"), first)
+            split = result["entries"][result["first_path_split"]]
+            self.assertTrue(split["function"].endswith("normalize_credit"), split["function"])
+            self.assertEqual(split["lines"]["kind"], "path")
+            self.assertEqual(split["lines"]["step"], 1)
+            self.assertEqual(split["lines"]["baseline"]["offset"], 3)
+            self.assertEqual(split["lines"]["candidate"]["offset"], 2)
+            account = next(entry for entry in result["entries"] if entry["function"].endswith("open_account"))
+            self.assertNotIn("lines", account)
+            text = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+            self.assertNotIn("limit = limit // 100", text)
+            with_source = subprocess.run(command + ["--source"], check=True,
+                                         capture_output=True, text=True).stdout
+            self.assertIn("    baseline: return limit\n", with_source)
+            self.assertIn("    candidate: limit = limit // 100\n", with_source)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,11 @@
 mod align;
+mod lines;
 mod value;
 
 use crate::domain::{Span, StoredTrace};
 use align::{Key, Op, align};
+pub use lines::{LineChange, LineRef};
+use lines::{Outcome, Side};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -11,6 +14,8 @@ pub use value::{Change, ValueDiff, diff_value};
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub ignore_keys: Vec<String>,
+    /// Adds source rows from each trace's `pt.src` to line splits.
+    pub source: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct TraceRef {
@@ -28,6 +33,10 @@ pub struct Summary {
     pub code_changed_same_behavior: usize,
     pub approximate: bool,
     pub entries_omitted: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_changed: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_not_comparable: usize,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
@@ -43,6 +52,8 @@ pub struct Entry {
     #[serde(skip_serializing_if = "is_zero")]
     pub more_changes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<LineChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub call_count: Option<usize>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +64,8 @@ pub struct Diff {
     pub summary: Summary,
     pub notes: Vec<String>,
     pub first_divergence: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_path_split: Option<usize>,
     pub entries: Vec<Entry>,
 }
 
@@ -65,6 +78,8 @@ pub fn diff_traces(baseline: &StoredTrace, candidate: &StoredTrace, options: &Op
     let right = Tree::new(&candidate.spans);
     let mut state = State {
         options,
+        baseline,
+        candidate,
         summary: Summary::default(),
         notes: Vec::new(),
         entries: Vec::new(),
@@ -86,6 +101,12 @@ pub fn diff_traces(baseline: &StoredTrace, candidate: &StoredTrace, options: &Op
     state.walk_list(&left, &right, &left.roots, &right.roots, &mut Vec::new());
     state.compare_trace(baseline, candidate);
     add_trace_notes(&mut state.notes, baseline, candidate);
+    if state.summary.lines_not_comparable > 0 {
+        state.notes.push(format!(
+            "line paths not compared for {} call(s): code changed or unusable line data",
+            state.summary.lines_not_comparable
+        ));
+    }
     // Entries are listed in call-start order; the walk records them at return.
     state.entries.sort_by_key(|(seq, _)| *seq);
     let first_divergence = state
@@ -94,6 +115,7 @@ pub fn diff_traces(baseline: &StoredTrace, candidate: &StoredTrace, options: &Op
     let mut entries: Vec<Entry> = state.entries.into_iter().map(|(_, e)| e).collect();
     let total = entries.len();
     entries.truncate(1000);
+    let first_path_split = entries.iter().position(|entry| entry.lines.is_some());
     state.entries = Vec::new();
     state.summary.entries_omitted = total.saturating_sub(entries.len());
     Diff {
@@ -111,6 +133,7 @@ pub fn diff_traces(baseline: &StoredTrace, candidate: &StoredTrace, options: &Op
         summary: state.summary,
         notes: state.notes,
         first_divergence,
+        first_path_split,
         entries,
     }
 }
@@ -171,6 +194,8 @@ impl<'a> Tree<'a> {
 }
 struct State<'a> {
     options: &'a Options,
+    baseline: &'a StoredTrace,
+    candidate: &'a StoredTrace,
     summary: Summary,
     notes: Vec<String>,
     entries: Vec<(usize, Entry)>,
@@ -270,7 +295,8 @@ impl State<'_> {
                     );
                     let status_error_changed = changes.iter().any(|c| !c.path.starts_with("input"));
                     self.summary.not_comparable += nc;
-                    if !changes.is_empty() {
+                    let line_change = self.line_change(sa, sb);
+                    if !changes.is_empty() || line_change.is_some() {
                         self.summary.changed += 1;
                         let more_changes = cap_changes(&mut changes, more);
                         let entry = Entry {
@@ -283,6 +309,7 @@ impl State<'_> {
                             code_changed,
                             changes,
                             more_changes,
+                            lines: line_change,
                             call_count: None,
                         };
                         self.entries.push((stamp, entry));
@@ -315,6 +342,7 @@ impl State<'_> {
                 code_changed: None,
                 changes: Vec::new(),
                 more_changes: 0,
+                lines: None,
                 call_count: Some(subtree_count(tree, i)),
             },
         ));
@@ -337,12 +365,59 @@ impl State<'_> {
                 code_changed: None,
                 changes: Vec::new(),
                 more_changes: 0,
+                lines: None,
                 call_count: Some(subtree_count(tree, i)),
             },
         ));
         self.summary.added += 1;
         self.mark_first(seq, seq);
         self.stamp += 1;
+    }
+    /// Compares executed paths of an aligned pair; line data never sets `first_divergence`.
+    fn line_change(&mut self, sa: &Span, sb: &Span) -> Option<LineChange> {
+        let null = Value::Null;
+        let left = sa
+            .payload
+            .attributes
+            .as_ref()
+            .and_then(|value| value.get("pt"))
+            .unwrap_or(&null);
+        let right = sb
+            .payload
+            .attributes
+            .as_ref()
+            .and_then(|value| value.get("pt"))
+            .unwrap_or(&null);
+        if !lines::has_lines(left) && !lines::has_lines(right) {
+            return None;
+        }
+        let outcome = lines::compare(
+            Side {
+                pt: left,
+                complete: trace_complete(self.baseline),
+            },
+            Side {
+                pt: right,
+                complete: trace_complete(self.candidate),
+            },
+        );
+        match outcome {
+            Outcome::Same => None,
+            Outcome::NotComparable => {
+                self.summary.lines_not_comparable += 1;
+                None
+            }
+            Outcome::Differs(mut change) => {
+                self.summary.lines_changed += 1;
+                if let (true, Some(fingerprint)) = (self.options.source, fp(sa)) {
+                    change.attach_source(
+                        source_text(self.baseline, &fingerprint),
+                        source_text(self.candidate, &fingerprint),
+                    );
+                }
+                Some(change)
+            }
+        }
     }
     fn mark_first(&mut self, stamp: usize, seq: usize) {
         if self.first_stamp.is_none_or(|(old, _)| stamp < old) {
@@ -415,6 +490,7 @@ impl State<'_> {
                     code_changed: None,
                     changes,
                     more_changes,
+                    lines: None,
                     call_count: None,
                 },
             ));
@@ -540,6 +616,31 @@ fn note_text(value: &str) -> String {
     shortened
 }
 
+/// A trace whose capture failed may hold partial paths (`pt.error`).
+fn trace_complete(trace: &StoredTrace) -> bool {
+    trace
+        .trace
+        .payload
+        .attributes
+        .as_ref()
+        .and_then(|value| value.get("pt"))
+        .and_then(|pt| pt.get("error"))
+        .is_none()
+}
+
+fn source_text<'a>(trace: &'a StoredTrace, fp: &str) -> Option<&'a str> {
+    trace
+        .trace
+        .payload
+        .attributes
+        .as_ref()?
+        .get("pt")?
+        .get("src")?
+        .get(fp)?
+        .get("text")?
+        .as_str()
+}
+
 fn fp(span: &Span) -> Option<String> {
     span.payload
         .attributes
@@ -575,9 +676,9 @@ fn subtree_count(tree: &Tree<'_>, root: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, diff_traces};
+    use super::{LineChange, Options, diff_traces};
     use crate::domain::{Payload, Span, StoredTrace, Trace};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn span(id: &str, parent: Option<&str>, name: &str, output: i64) -> Span {
         Span {
@@ -663,6 +764,7 @@ mod tests {
             &candidate,
             &Options {
                 ignore_keys: vec!["request_id".into()],
+                ..Options::default()
             },
         );
         assert_eq!(diff.summary.aligned, 2);
@@ -742,5 +844,322 @@ mod tests {
         );
         assert!(diff.entries.is_empty());
         assert_eq!(diff.summary.not_comparable, 2);
+    }
+
+    fn with_lines(mut span: Span, fp: &str, offsets: &[i64]) -> Span {
+        let path: Vec<i64> = offsets.iter().map(|offset| 10 + offset).collect();
+        let hits: serde_json::Map<String, Value> = path
+            .iter()
+            .map(|line| (line.to_string(), json!(1)))
+            .collect();
+        span.payload.attributes = Some(json!({"pt": {
+            "fn": span.name,
+            "fp": fp,
+            "line": 10,
+            "lines": {"path": path, "hits": hits}
+        }}));
+        span
+    }
+    fn split_pair(baseline_path: &[i64], candidate_path: &[i64]) -> (StoredTrace, StoredTrace) {
+        let root = |output: i64| span("root", None, "checkout", output);
+        let child = |path: &[i64]| with_lines(span("child", Some("root"), "step", 1), "same", path);
+        (
+            stored(vec![root(1), child(baseline_path)]),
+            stored(vec![root(1), child(candidate_path)]),
+        )
+    }
+    fn checkout_trace(id: &str, amount: i64) -> StoredTrace {
+        let root = Span {
+            id: format!("{id}-root"),
+            trace_id: id.into(),
+            parent_span_id: None,
+            name: "checkout".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload {
+                output: Some(json!({"ok": true})),
+                attributes: Some(json!({"pt": {"fn": "checkout", "fp": "aaaa"}})),
+                ..Payload::default()
+            },
+        };
+        let child = Span {
+            id: format!("{id}-child"),
+            trace_id: id.into(),
+            parent_span_id: Some(format!("{id}-root")),
+            name: "calculate_discount".into(),
+            duration_ms: 1,
+            status: "ok".into(),
+            payload: Payload {
+                input: Some(json!({"args": {"amount": 10}})),
+                output: Some(json!({"amount": amount})),
+                attributes: Some(json!({"pt": {"fn": "calculate_discount", "fp": "bbbb"}})),
+                ..Payload::default()
+            },
+        };
+        let leaf = Span {
+            id: format!("{id}-leaf"),
+            trace_id: id.into(),
+            parent_span_id: Some(format!("{id}-child")),
+            name: "tax".into(),
+            duration_ms: 1,
+            status: "failed".into(),
+            payload: Payload {
+                error: Some(json!({"type": "ValueError"})),
+                attributes: Some(json!({"pt": {"fn": "tax"}})),
+                ..Payload::default()
+            },
+        };
+        StoredTrace {
+            trace: Trace {
+                id: id.into(),
+                app: "shop".into(),
+                name: "checkout".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload::default(),
+            },
+            spans: vec![root, child, leaf],
+        }
+    }
+
+    #[test]
+    fn path_only_split_is_a_changed_entry_with_lines() {
+        let (baseline, candidate) = split_pair(&[1, 3], &[1, 2, 3]);
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert_eq!(diff.entries.len(), 1);
+        let entry = &diff.entries[0];
+        assert_eq!(entry.kind, "changed");
+        assert_eq!(entry.function, "step");
+        assert!(entry.changes.is_empty());
+        assert!(matches!(
+            entry.lines,
+            Some(LineChange::Path { step: 1, .. })
+        ));
+        assert_eq!(diff.summary.changed, 1);
+        assert_eq!(diff.summary.lines_changed, 1);
+        assert_eq!(diff.first_divergence, None);
+        assert_eq!(diff.first_path_split, Some(0));
+    }
+
+    #[test]
+    fn parent_and_child_both_split_index_the_parent() {
+        let root = |path: &[i64]| with_lines(span("root", None, "checkout", 1), "same", path);
+        let child = |path: &[i64]| with_lines(span("child", Some("root"), "step", 1), "same", path);
+        let baseline = stored(vec![root(&[1, 3]), child(&[1, 3])]);
+        let candidate = stored(vec![root(&[1, 2, 3]), child(&[1, 2, 3])]);
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert_eq!(
+            diff.entries
+                .iter()
+                .map(|entry| entry.function.as_str())
+                .collect::<Vec<_>>(),
+            ["checkout", "step"]
+        );
+        assert_eq!(diff.first_path_split, Some(0));
+    }
+
+    #[test]
+    fn value_change_and_path_split_on_one_call_make_one_entry() {
+        let mut baseline = split_pair(&[1, 3], &[1, 2, 3]).0;
+        let mut candidate = split_pair(&[1, 3], &[1, 2, 3]).1;
+        baseline.spans[1].payload.output = Some(json!(10));
+        candidate.spans[1].payload.output = Some(json!(15));
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert_eq!(diff.entries.len(), 1);
+        assert_eq!(diff.entries[0].changes.len(), 1);
+        assert!(diff.entries[0].lines.is_some());
+        assert_eq!(diff.first_divergence, Some(0));
+        assert_eq!(diff.first_path_split, Some(0));
+        assert_eq!(diff.summary.lines_changed, 1);
+    }
+
+    #[test]
+    fn traces_without_line_data_serialize_exactly_as_before() {
+        let diff = diff_traces(
+            &checkout_trace("base", 10),
+            &checkout_trace("cand", 15),
+            &Options::default(),
+        );
+        assert_eq!(
+            serde_json::to_string(&diff).unwrap(),
+            r#"{"v":1,"baseline":{"id":"base","name":"checkout","status":"ok"},"candidate":{"id":"cand","name":"checkout","status":"ok"},"summary":{"aligned":3,"changed":1,"added":0,"removed":0,"not_comparable":0,"code_changed_same_behavior":0,"approximate":false,"entries_omitted":0},"notes":[],"first_divergence":0,"entries":[{"scope":"call","kind":"changed","function":"calculate_discount","path":["checkout","calculate_discount"],"before_span_id":"base-child","after_span_id":"cand-child","code_changed":false,"changes":[{"path":"output.amount","before":10,"after":15}]}]}"#
+        );
+        assert_eq!(
+            crate::render::render_diff_text(&diff),
+            "first observed difference: calculate_discount\nchanged calculate_discount code_changed=false\n  output.amount: 10 -> 15\nsummary: aligned=3 changed=1 added=0 removed=0 not_comparable=0 code_changed_same_behavior=0 approximate=false entries_omitted=0\n"
+        );
+    }
+
+    #[test]
+    fn different_fingerprints_are_not_comparable_and_noted_once() {
+        let baseline = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "old",
+            &[1, 3],
+        )]);
+        let candidate = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "new",
+            &[1, 2, 3],
+        )]);
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert!(diff.entries.is_empty());
+        assert_eq!(diff.summary.lines_not_comparable, 1);
+        assert_eq!(diff.summary.lines_changed, 0);
+        assert_eq!(diff.first_path_split, None);
+        assert_eq!(
+            diff.notes,
+            ["line paths not compared for 1 call(s): code changed or unusable line data"]
+        );
+    }
+
+    #[test]
+    fn one_side_without_line_data_is_not_comparable() {
+        let baseline = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "same",
+            &[1, 3],
+        )]);
+        let candidate = stored(vec![span("child", None, "step", 1)]);
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert!(diff.entries.is_empty());
+        assert_eq!(diff.summary.lines_not_comparable, 1);
+        assert_eq!(diff.notes.len(), 1);
+    }
+
+    #[test]
+    fn neither_side_with_line_data_adds_nothing() {
+        let (baseline, candidate) = (checkout_trace("base", 10), checkout_trace("cand", 10));
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert_eq!(diff.summary.lines_not_comparable, 0);
+        assert_eq!(diff.summary.lines_changed, 0);
+        assert!(diff.notes.is_empty());
+    }
+
+    #[test]
+    fn first_path_split_indexes_a_listed_entry_after_the_cut() {
+        let root = span("root", None, "checkout", 1);
+        let mut base = vec![root.clone()];
+        let mut cand = vec![root];
+        for i in 0..1200 {
+            let id = format!("c{i}");
+            base.push(with_lines(
+                span(&id, Some("root"), "step", 1),
+                "same",
+                &[1, 3],
+            ));
+            cand.push(with_lines(
+                span(&id, Some("root"), "step", 1),
+                "same",
+                &[1, 2, 3],
+            ));
+        }
+        let diff = diff_traces(&stored(base), &stored(cand), &Options::default());
+        assert_eq!(diff.entries.len(), 1000);
+        assert_eq!(diff.summary.entries_omitted, 200);
+        assert_eq!(diff.first_path_split, Some(0));
+        assert!(diff.entries[0].lines.is_some());
+    }
+
+    #[test]
+    fn path_split_after_a_thousand_value_entries_is_not_listed() {
+        let mut base = vec![span("root", None, "checkout", 0)];
+        let mut cand = vec![span("root", None, "checkout", 0)];
+        for i in 0..1000 {
+            let id = format!("v{i}");
+            base.push(span(&id, Some("root"), "value", 0));
+            cand.push(span(&id, Some("root"), "value", 1));
+        }
+        for i in 0..200 {
+            let id = format!("p{i}");
+            base.push(with_lines(
+                span(&id, Some("root"), "step", 1),
+                "same",
+                &[1, 3],
+            ));
+            cand.push(with_lines(
+                span(&id, Some("root"), "step", 1),
+                "same",
+                &[1, 2, 3],
+            ));
+        }
+        let diff = diff_traces(&stored(base), &stored(cand), &Options::default());
+        assert_eq!(diff.entries.len(), 1000);
+        assert_eq!(diff.summary.entries_omitted, 200);
+        assert_eq!(diff.first_path_split, None);
+    }
+
+    #[test]
+    fn language_field_does_not_change_line_comparison() {
+        let mut baseline = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "same",
+            &[1, 3],
+        )]);
+        let mut candidate = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "same",
+            &[1, 2, 3],
+        )]);
+        baseline.trace.payload.attributes = Some(json!({"pt": {"lang": "lua"}}));
+        candidate.trace.payload.attributes = Some(json!({"pt": {"lang": "lua"}}));
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert_eq!(diff.first_path_split, Some(0));
+    }
+
+    #[test]
+    fn baseline_trace_with_capture_error_makes_its_shorter_path_not_comparable() {
+        let mut baseline = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "same",
+            &[1],
+        )]);
+        let candidate = stored(vec![with_lines(
+            span("child", None, "step", 1),
+            "same",
+            &[1, 2, 3],
+        )]);
+        baseline.trace.payload.attributes =
+            Some(json!({"pt": {"error": {"type": "RuntimeError"}}}));
+        let diff = diff_traces(&baseline, &candidate, &Options::default());
+        assert!(diff.entries.is_empty());
+        assert_eq!(diff.summary.lines_not_comparable, 1);
+    }
+
+    #[test]
+    fn source_text_comes_from_each_trace_only_with_the_option() {
+        let (mut baseline, mut candidate) = split_pair(&[1, 3], &[1, 2, 3]);
+        let src = |text: &str| json!({"pt": {"src": {"same": {"file": "x.py", "line": 10, "text": text, "exec": []}}}});
+        baseline.trace.payload.attributes = Some(src("def step():\n    a\n    b\n    return\n"));
+        candidate.trace.payload.attributes = Some(src("def step():\n    a\n    z\n    return\n"));
+        let plain = diff_traces(&baseline, &candidate, &Options::default());
+        let Some(LineChange::Path {
+            candidate: plain_candidate,
+            ..
+        }) = &plain.entries[0].lines
+        else {
+            panic!("expected a path split");
+        };
+        assert!(plain_candidate.as_ref().unwrap().text.is_none());
+        let with_source = diff_traces(
+            &baseline,
+            &candidate,
+            &Options {
+                source: true,
+                ..Options::default()
+            },
+        );
+        let Some(LineChange::Path {
+            after,
+            baseline: left,
+            candidate: right,
+            ..
+        }) = &with_source.entries[0].lines
+        else {
+            panic!("expected a path split");
+        };
+        assert_eq!(after.as_ref().unwrap().text.as_deref(), Some("a"));
+        assert_eq!(left.as_ref().unwrap().text.as_deref(), Some("return"));
+        assert_eq!(right.as_ref().unwrap().text.as_deref(), Some("z"));
     }
 }
