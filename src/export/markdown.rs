@@ -48,7 +48,7 @@ pub fn trace_markdown(trace: &StoredTrace) -> String {
         render_json_section(&mut out, "Output", output);
     }
     if let Some(attributes) = &trace.trace.payload.attributes {
-        render_json_section(&mut out, "Attributes", attributes);
+        render_json_section(&mut out, "Attributes", &omit_source(attributes.clone()));
     }
     if let Some(error) = &trace.trace.payload.error {
         render_json_section(&mut out, "Error", error);
@@ -101,6 +101,16 @@ fn longest_backtick_run(value: &str) -> usize {
         .map(<[u8]>::len)
         .max()
         .unwrap_or_default()
+}
+
+fn omit_source(mut value: Value) -> Value {
+    if let Some(pt) = value.get_mut("pt").and_then(Value::as_object_mut)
+        && let Some(src) = pt.get("src")
+    {
+        let count = src.as_object().map_or(0, serde_json::Map::len);
+        pt.insert("src".into(), serde_json::json!({"omitted": count}));
+    }
+    value
 }
 
 fn render_json_section(out: &mut String, title: &str, value: &Value) {
@@ -229,6 +239,54 @@ mod tests {
         assert!(!markdown.contains("abc123"));
         assert!(markdown.contains("\"ok\": true"));
         assert!(markdown.contains("\"result\": \"ok\""));
+    }
+
+    #[test]
+    fn markdown_export_omits_function_source() {
+        let trace = StoredTrace {
+            trace: Trace {
+                id: "source".into(),
+                app: String::new(),
+                name: "source".into(),
+                duration_ms: 1,
+                status: "ok".into(),
+                payload: Payload {
+                    attributes: Some(
+                        serde_json::json!({"pt":{"src":{"abc":{"text":"password = 'secret'","exec":[0]}}}}),
+                    ),
+                    ..Payload::default()
+                },
+            },
+            spans: vec![],
+        };
+        let markdown = trace_markdown(&trace);
+        assert!(!markdown.contains("password ="));
+        assert!(!markdown.contains("secret"));
+        assert!(markdown.contains("\"omitted\": 1"));
+        let without_source = StoredTrace {
+            trace: Trace {
+                payload: Payload {
+                    attributes: Some(serde_json::json!({"pt":{"kind":"function"}})),
+                    ..Payload::default()
+                },
+                ..trace.trace.clone()
+            },
+            spans: vec![],
+        };
+        assert!(trace_markdown(&without_source).contains("function"));
+        let malformed_source = StoredTrace {
+            trace: Trace {
+                payload: Payload {
+                    attributes: Some(serde_json::json!({"pt":{"src":["HOSTILE SOURCE"]}})),
+                    ..Payload::default()
+                },
+                ..trace.trace.clone()
+            },
+            spans: vec![],
+        };
+        let malformed_export = trace_markdown(&malformed_source);
+        assert!(!malformed_export.contains("HOSTILE SOURCE"));
+        assert!(malformed_export.contains("\"omitted\": 0"));
     }
 
     #[test]

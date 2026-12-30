@@ -6,7 +6,9 @@ PocketTrace exports can include raw payload data from local runs.
 
 - Review the Markdown export before attaching it anywhere.
 - PocketTrace redacts conservative sensitive keys and credential-like strings in payload JSON in Markdown exports only.
+- Markdown exports omit source text in trace attributes and report how many source entries they omitted.
 - Raw local DB data, viewer pages, and search results remain unredacted.
+- The database and viewer still show stored source text; source redaction is partial.
 - Export redaction is helpful, not complete sanitization.
 - Prefer sharing only the single trace needed to answer the question.
 - Do not treat exports as fully sanitized; review them first.

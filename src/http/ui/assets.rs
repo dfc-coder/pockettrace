@@ -294,6 +294,8 @@ pub const APP_JS: &str = r#"(() => {
   const connect = () => {
     if (events || document.hidden) return;
     events = new EventSource('/api/events');
+    // SSE does not replay changes missed while disconnected; resync from the trace store on every successful connection.
+    events.addEventListener('open', refresh);
     events.addEventListener('traces', refresh);
   };
   document.addEventListener('visibilitychange', () => {

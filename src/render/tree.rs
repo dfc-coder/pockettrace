@@ -6,12 +6,15 @@ use super::single_line;
 
 /// Depth-first span order, with the ancestry guide and last-sibling marker.
 pub(crate) fn span_branches(stored: &StoredTrace) -> impl Iterator<Item = (&Span, String, bool)> {
+    let known: std::collections::HashSet<&str> =
+        stored.spans.iter().map(|span| span.id.as_str()).collect();
     let mut children: HashMap<Option<&str>, Vec<&Span>> = HashMap::new();
     for span in &stored.spans {
-        children
-            .entry(span.parent_span_id.as_deref())
-            .or_default()
-            .push(span);
+        let parent = span
+            .parent_span_id
+            .as_deref()
+            .filter(|id| known.contains(id));
+        children.entry(parent).or_default().push(span);
     }
 
     let mut pending = Vec::new();

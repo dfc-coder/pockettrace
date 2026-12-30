@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::{config, storage::SqliteStore};
 
-use super::worker_pool::run_server;
+use super::worker_pool::run_server_with_otlp;
 
 pub fn serve(db_path: &Path) -> Result<()> {
     let configured_bind = env::var("POCKETTRACE_BIND").ok();
@@ -27,10 +27,21 @@ pub fn serve(db_path: &Path) -> Result<()> {
     eprintln!(
         "shutdown: curl -i -X POST http://{bind_address}/api/shutdown -H 'Host: {bind_address}' -H 'Content-Length: 0'"
     );
+    let otlp_setting = env::var("POCKETTRACE_OTLP").ok();
+    let otlp_enabled = otlp_setting.as_deref() == Some("1");
+    if otlp_enabled {
+        eprintln!(
+            "warning: local OTLP trace ingestion is enabled at http://{bind_address}{}; incoming trace names and retained attributes will be stored in the database",
+            config::OTLP_TRACES_PATH
+        );
+    } else if otlp_setting.is_some() {
+        eprintln!("warning: POCKETTRACE_OTLP is ignored unless it is exactly 1");
+    }
     SqliteStore::open_or_create(db_path)?;
-    run_server(
+    run_server_with_otlp(
         listener,
         db_path.to_path_buf(),
         Arc::new(AtomicBool::new(false)),
+        otlp_enabled,
     )
 }

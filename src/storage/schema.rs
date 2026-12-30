@@ -19,7 +19,8 @@ pub fn init_db(db: &Connection) -> Result<()> {
             input TEXT,
             output TEXT,
             attributes TEXT,
-            error TEXT
+            error TEXT,
+            source TEXT NOT NULL DEFAULT 'v1'
         );
         CREATE TABLE IF NOT EXISTS spans (
             id TEXT PRIMARY KEY,
@@ -31,7 +32,11 @@ pub fn init_db(db: &Connection) -> Result<()> {
             input TEXT,
             output TEXT,
             attributes TEXT,
-            error TEXT
+            error TEXT,
+            logical_parent_span_id TEXT,
+            start_time_ns INTEGER,
+            end_time_ns INTEGER,
+            service TEXT NOT NULL DEFAULT ''
         );",
     )?;
     ensure_columns(
@@ -43,6 +48,7 @@ pub fn init_db(db: &Connection) -> Result<()> {
             ("output", "TEXT"),
             ("attributes", "TEXT"),
             ("error", "TEXT"),
+            ("source", "TEXT NOT NULL DEFAULT 'v1'"),
         ],
     )?;
     ensure_columns(
@@ -53,6 +59,10 @@ pub fn init_db(db: &Connection) -> Result<()> {
             ("output", "TEXT"),
             ("attributes", "TEXT"),
             ("error", "TEXT"),
+            ("logical_parent_span_id", "TEXT"),
+            ("start_time_ns", "INTEGER"),
+            ("end_time_ns", "INTEGER"),
+            ("service", "TEXT NOT NULL DEFAULT ''"),
         ],
     )?;
     db.execute_batch(

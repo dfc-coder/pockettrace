@@ -94,6 +94,11 @@ body:has(.graph-page) { display: flex; flex-direction: column; height: 100dvh; o
   color: var(--pre-ink); font: 12px/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .graph-detail pre:focus-visible { outline: 2px solid var(--focus); }
+.graph-detail .graph-executed-code { white-space: pre; overflow-x: auto; }
+.graph-executed-row { display: block; }
+.graph-executed-row.ran { font-weight: 700; }
+.graph-executed-row.idle { color: var(--muted); }
+.graph-executed-numbers { white-space: pre-wrap; }
 
 @media (prefers-reduced-motion: no-preference) {
   .graph-failures button:active, .graph-zoom button:active { transform: translateY(1px); }

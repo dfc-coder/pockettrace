@@ -62,7 +62,7 @@ impl SqliteStore {
             )?;
             if inserted == 0 {
                 let matches_existing: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1 AND app = ?2 AND name = ?3 AND duration_ms = ?4 AND status = ?5 AND input IS ?6 AND output IS ?7 AND attributes IS ?8 AND error IS ?9)",
+                    "SELECT EXISTS(SELECT 1 FROM traces WHERE id = ?1 AND source = 'v1' AND app = ?2 AND name = ?3 AND duration_ms = ?4 AND status = ?5 AND input IS ?6 AND output IS ?7 AND attributes IS ?8 AND error IS ?9)",
                     params![
                         trace.id.as_str(),
                         trace.app.as_str(),
@@ -105,7 +105,7 @@ impl SqliteStore {
             )?;
             if inserted == 0 {
                 let matches_existing: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM spans WHERE id = ?1 AND trace_id = ?2 AND parent_span_id IS ?3 AND name = ?4 AND duration_ms = ?5 AND status = ?6 AND input IS ?7 AND output IS ?8 AND attributes IS ?9 AND error IS ?10)",
+                    "SELECT EXISTS(SELECT 1 FROM spans JOIN traces ON traces.id = spans.trace_id WHERE spans.id = ?1 AND traces.source = 'v1' AND spans.trace_id = ?2 AND spans.parent_span_id IS ?3 AND spans.name = ?4 AND spans.duration_ms = ?5 AND spans.status = ?6 AND spans.input IS ?7 AND spans.output IS ?8 AND spans.attributes IS ?9 AND spans.error IS ?10)",
                     params![
                         span.id.as_str(),
                         span.trace_id.as_str(),
